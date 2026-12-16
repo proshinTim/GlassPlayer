@@ -1,0 +1,12 @@
+# Генерируется XcodeGen — в репозитории не нужен
+*.xcodeproj/
+*.xcworkspace/
+
+# Артефакты сборки
+build/
+DerivedData/
+Payload/
+*.ipa
+*.dSYM.zip
+
+.DS_Store

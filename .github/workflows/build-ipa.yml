@@ -1,0 +1,101 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+    inputs:
+      max_sdk_major:
+        description: >-
+          Собирать самым свежим Xcode, у которого мажорная версия iOS SDK МЕНЬШЕ этого числа.
+          27 = использовать SDK iOS 26 и старее (так внешняя сцена выдаётся автоматически).
+          Поставь 99, чтобы собрать самым новым доступным Xcode.
+        required: false
+        default: "27"
+
+jobs:
+  build:
+    name: Build GlassPlayer.ipa
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # В iOS 27 SDK роль windowExternalDisplayNonInteractive, по сообщениям разработчиков,
+      # больше не выдаётся системой автоматически — требуется новый API registerSceneAccessory.
+      # Пока это не проверено, собираем самым новым Xcode с SDK до iOS 27:
+      # там декларации в Info.plist достаточно.
+      - name: Выбрать Xcode с подходящим iOS SDK
+        run: |
+          MAX_MAJOR="${{ github.event.inputs.max_sdk_major || '27' }}"
+          echo "Ищу Xcode с мажорной версией iOS SDK < $MAX_MAJOR"
+          best=""
+          best_ver=""
+          for app in $(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V); do
+            ver=$(DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version -sdk iphoneos SDKVersion 2>/dev/null | tail -1 || true)
+            case "$ver" in
+              ''|*[!0-9.]*) echo "  $app — iphoneos SDK не найден"; continue ;;
+            esac
+            echo "  $app -> iOS SDK $ver"
+            major="${ver%%.*}"
+            if [ "$major" -lt "$MAX_MAJOR" ]; then
+              best="$app"
+              best_ver="$ver"
+            fi
+          done
+          if [ -n "$best" ]; then
+            echo "Выбран $best (iOS SDK $best_ver)"
+            echo "DEVELOPER_DIR=$best/Contents/Developer" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Подходящий Xcode не найден, собираю тем, что выбран по умолчанию."
+          fi
+
+      - name: Версия Xcode и SDK
+        run: |
+          xcodebuild -version
+          xcodebuild -version -sdk iphoneos SDKVersion
+
+      - name: Установить XcodeGen
+        run: brew install xcodegen
+
+      - name: Сгенерировать проект
+        run: xcodegen generate
+
+      - name: Сборка без подписи
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project GlassPlayer.xcodeproj \
+            -scheme GlassPlayer \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      - name: Упаковать в .ipa
+        run: |
+          APP="build/Build/Products/Release-iphoneos/GlassPlayer.app"
+          if [ ! -d "$APP" ]; then
+            echo "::error::Сборка не дала .app"
+            ls -R build/Build/Products || true
+            exit 1
+          fi
+          rm -rf Payload GlassPlayer.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry GlassPlayer.ipa Payload
+          ls -lh GlassPlayer.ipa
+
+      - name: Выложить IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlassPlayer-ipa
+          path: GlassPlayer.ipa
+          if-no-files-found: error
+          retention-days: 30
