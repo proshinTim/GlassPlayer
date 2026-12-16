@@ -7,6 +7,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
+        Theme.applyAppearance()
+
         // Прогреваем синглтоны до появления сцен.
         _ = PlayerEngine.shared
         _ = StageHost.shared

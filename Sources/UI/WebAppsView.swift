@@ -17,7 +17,7 @@ struct WebAppsView: View {
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
-                Color.black.ignoresSafeArea()
+                Theme.background.ignoresSafeArea()
 
                 ScrollView {
                     VStack(spacing: 20) {
@@ -73,29 +73,36 @@ struct WebAppsView: View {
     // MARK: - Адрес
 
     private var addressBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textTertiary)
 
-            TextField("Открыть адрес разово", text: $address)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .submitLabel(.go)
-                .onSubmit(openTyped)
+            TextField(
+                "",
+                text: $address,
+                prompt: Text("Открыть адрес разово").foregroundColor(Theme.textTertiary)
+            )
+            .font(.system(size: 14))
+            .foregroundStyle(Theme.textPrimary)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .keyboardType(.URL)
+            .submitLabel(.go)
+            .onSubmit(openTyped)
 
             if !address.isEmpty {
-                Button {
-                    openTyped()
-                } label: {
-                    Image(systemName: "arrow.right.circle.fill")
+                Button(action: openTyped) {
+                    Image(systemName: "arrow.forward")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
                 }
-                .foregroundStyle(.orange)
+                .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
+        .card(cornerRadius: Theme.cornerSmall)
     }
 
     // MARK: - Сетка плиток
@@ -109,8 +116,8 @@ struct WebAppsView: View {
                     VStack(spacing: 6) {
                         SiteIconView(app: app)
                         Text(app.title.isEmpty ? (app.host ?? "сайт") : app.title)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.85))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
@@ -138,18 +145,18 @@ struct WebAppsView: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 15, style: .continuous)
                             .strokeBorder(
-                                Color.white.opacity(0.28),
-                                style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
+                                Color.white.opacity(0.14),
+                                style: StrokeStyle(lineWidth: 1, dash: [4, 4])
                             )
                         Image(systemName: "plus")
-                            .font(.system(size: 22, weight: .light))
-                            .foregroundStyle(Color.white.opacity(0.5))
+                            .font(.system(size: 20, weight: .light))
+                            .foregroundStyle(Theme.textTertiary)
                     }
                     .frame(width: 64, height: 64)
 
                     Text("Добавить")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.5))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
@@ -159,16 +166,13 @@ struct WebAppsView: View {
     }
 
     private var footnote: some View {
-        VStack(spacing: 6) {
-            Text(engine.externalConnected
-                 ? "Сайт откроется на очках. Экран телефона можно гасить кнопкой снизу."
-                 : "Подключи очки кабелем USB-C — страница сама переедет на них.")
-            Text("Долгое нажатие на плитку — изменить или удалить.")
-        }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .padding(.top, 4)
+        Text(engine.externalConnected
+             ? "Сайт откроется на очках"
+             : "Подключи очки — страница переедет на них")
+            .font(.system(size: 11))
+            .foregroundStyle(Theme.textTertiary)
+            .multilineTextAlignment(.center)
+            .padding(.top, 2)
     }
 
     // MARK: - Нижняя панель
@@ -181,23 +185,23 @@ struct WebAppsView: View {
             barButton("goforward.10") { StageHost.shared.webSeek(by: 10) }
             barButton("moon.fill") { engine.setDimmed(true) }
         }
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.1), lineWidth: 1))
-        .padding(.horizontal, 24)
-        .padding(.bottom, 10)
-        .opacity(engine.mode == .web ? 1 : 0.4)
+        .padding(.vertical, 13)
+        .background(Theme.surfaceRaised, in: Capsule())
+        .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+        .padding(.horizontal, 28)
+        .padding(.bottom, 12)
+        .opacity(engine.mode == .web ? 1 : 0.35)
     }
 
     private func barButton(_ systemName: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 19))
+                .font(.system(size: 17, weight: .light))
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.textPrimary)
     }
 
     // MARK: - Действия
@@ -277,6 +281,8 @@ private struct WebAppEditor: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
             .navigationTitle("Плитка")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -318,6 +324,8 @@ private struct WebAppReorderView: View {
                 .onMove { store.moveWebApps(from: $0, to: $1) }
                 .onDelete { store.webApps.remove(atOffsets: $0) }
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
             .environment(\.editMode, .constant(.active))
             .navigationTitle("Порядок")
             .navigationBarTitleDisplayMode(.inline)

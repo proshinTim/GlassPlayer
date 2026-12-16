@@ -3,24 +3,38 @@ import SwiftUI
 struct RemoteView: View {
 
     @EnvironmentObject private var engine: PlayerEngine
-    @State private var scrubbing = false
-    @State private var scrubValue: Double = 0
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 18) {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+
+                VStack(spacing: 0) {
                     stage
-                    statusRow
-                    if engine.mode == .video { progress }
+                        .padding(.horizontal, 20)
+
+                    titleBlock
+                        .padding(.horizontal, 24)
+                        .padding(.top, 26)
+
+                    if engine.mode == .video {
+                        scrubber
+                            .padding(.horizontal, 24)
+                            .padding(.top, 22)
+                    }
+
+                    Spacer(minLength: 20)
+
                     transport
+
+                    Spacer(minLength: 24)
+
                     dimButton
-                    hint
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 18)
                 }
-                .padding(.horizontal, 18)
-                .padding(.bottom, 24)
+                .padding(.top, 8)
             }
-            .background(Color.black)
             .navigationTitle("Пульт")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -30,51 +44,49 @@ struct RemoteView: View {
 
     private var stage: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
                 .fill(Color.black)
-                .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                )
 
             if engine.externalConnected {
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
                     Image(systemName: "eyeglasses")
-                        .font(.system(size: 38, weight: .light))
-                    Text("Картинка выведена на очки")
-                        .font(.subheadline)
-                    Text("Экран телефона можно гасить")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 34, weight: .ultraLight))
+                    Text("На очках")
+                        .font(.system(size: 13, weight: .medium))
+                        .tracking(0.3)
                 }
-                .foregroundStyle(Color.white.opacity(0.75))
+                .foregroundStyle(Theme.textSecondary)
             } else {
                 StageView()
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
             }
         }
+        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
     }
 
-    // MARK: - Статус
+    // MARK: - Название и статус
 
-    private var statusRow: some View {
-        VStack(spacing: 6) {
+    private var titleBlock: some View {
+        VStack(spacing: 7) {
             Text(engine.title)
-                .font(.headline)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
 
             HStack(spacing: 6) {
                 Circle()
-                    .fill(engine.externalConnected ? Color.green : Color.orange)
-                    .frame(width: 7, height: 7)
-                Text(engine.externalConnected
-                     ? "Внешний дисплей подключён"
-                     : "Очки не найдены — играем на телефоне")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .fill(engine.externalConnected ? Theme.accent : Theme.textTertiary)
+                    .frame(width: 5, height: 5)
+
+                Text(engine.externalConnected ? "Внешний дисплей" : "Экран телефона")
+                    .font(.system(size: 12))
+                    .tracking(0.2)
+                    .foregroundStyle(Theme.textSecondary)
             }
         }
         .frame(maxWidth: .infinity)
@@ -82,85 +94,127 @@ struct RemoteView: View {
 
     // MARK: - Перемотка
 
-    private var progress: some View {
-        VStack(spacing: 4) {
-            Slider(
-                value: Binding(
-                    get: { scrubbing ? scrubValue : engine.position },
-                    set: { scrubValue = $0 }
-                ),
-                in: 0...max(engine.duration, 1),
-                onEditingChanged: { editing in
-                    scrubbing = editing
-                    if !editing { engine.seek(to: scrubValue) }
-                }
+    private var scrubber: some View {
+        VStack(spacing: 9) {
+            Scrubber(
+                value: engine.position,
+                total: engine.duration,
+                onScrub: { engine.seek(to: $0) }
             )
-            .tint(.orange)
-            .disabled(engine.duration <= 0)
 
             HStack {
-                Text(Self.timeString(scrubbing ? scrubValue : engine.position))
+                Text(Self.timeString(engine.position))
                 Spacer()
-                Text(engine.duration > 0 ? Self.timeString(engine.duration) : "прямой эфир")
+                Text(engine.duration > 0 ? Self.timeString(engine.duration) : "эфир")
             }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .foregroundStyle(Theme.textTertiary)
         }
     }
 
-    // MARK: - Кнопки
+    // MARK: - Транспорт
 
     private var transport: some View {
-        HStack(spacing: 34) {
+        HStack(spacing: 40) {
             Button { engine.seek(by: -10) } label: {
-                Image(systemName: "gobackward.10").font(.system(size: 30))
+                Image(systemName: "gobackward.10")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(Theme.textPrimary)
             }
 
             Button { engine.togglePlayPause() } label: {
-                Image(systemName: engine.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.system(size: 62))
+                ZStack {
+                    Circle().fill(Theme.surfaceRaised)
+                    Circle().stroke(Theme.hairline, lineWidth: 1)
+                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(Theme.accent)
+                        .offset(x: engine.isPlaying ? 0 : 2)
+                }
+                .frame(width: 78, height: 78)
             }
 
             Button { engine.seek(by: 10) } label: {
-                Image(systemName: "goforward.10").font(.system(size: 30))
+                Image(systemName: "goforward.10")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(Theme.textPrimary)
             }
         }
-        .foregroundStyle(.white)
-        .padding(.top, 4)
+        .buttonStyle(.plain)
     }
+
+    // MARK: - Гашение
 
     private var dimButton: some View {
         Button {
             engine.setDimmed(true)
         } label: {
-            Label("Погасить экран телефона", systemImage: "moon.fill")
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
+            HStack(spacing: 9) {
+                Image(systemName: "moon.fill")
+                    .font(.system(size: 13))
+                Text("Погасить экран")
+                    .font(.system(size: 15, weight: .medium))
+            }
+            .foregroundStyle(engine.mode == .idle ? Theme.textTertiary : Theme.accent)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .card(cornerRadius: 15)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(.orange)
+        .buttonStyle(.plain)
         .disabled(engine.mode == .idle)
-    }
-
-    private var hint: some View {
-        Text(engine.externalConnected
-             ? "Кнопки наушников и Пункт управления тоже работают, пока экран погашен."
-             : "Подключи очки кабелем USB-C — приложение само перенесёт картинку на них.")
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .padding(.top, 2)
     }
 
     static func timeString(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "0:00" }
         let total = Int(seconds)
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        return h > 0
-            ? String(format: "%d:%02d:%02d", h, m, s)
-            : String(format: "%d:%02d", m, s)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, secs)
+            : String(format: "%d:%02d", minutes, secs)
+    }
+}
+
+// MARK: - Тонкая полоса перемотки
+
+private struct Scrubber: View {
+
+    let value: Double
+    let total: Double
+    let onScrub: (Double) -> Void
+
+    @State private var dragging = false
+    @State private var dragValue: Double = 0
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(geometry.size.width, 1)
+            let shown = dragging ? dragValue : value
+            let ratio = total > 0 ? min(max(shown / total, 0), 1) : 0
+
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.11))
+                Capsule().fill(Theme.accent).frame(width: width * ratio)
+            }
+            .frame(height: dragging ? 7 : 4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        guard total > 0 else { return }
+                        dragging = true
+                        dragValue = Double(min(max(gesture.location.x / width, 0), 1)) * total
+                    }
+                    .onEnded { _ in
+                        guard total > 0 else { return }
+                        onScrub(dragValue)
+                        dragging = false
+                    }
+            )
+            .animation(.easeOut(duration: 0.15), value: dragging)
+        }
+        .frame(height: 20)
     }
 }

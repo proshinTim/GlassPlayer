@@ -9,20 +9,20 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+
                 if store.files.isEmpty {
-                    empty
+                    emptyState
                 } else {
-                    list
+                    fileList
                 }
             }
-            .background(Color.black)
             .navigationTitle("Файлы")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        importing = true
-                    } label: {
+                    Button { importing = true } label: {
                         Image(systemName: "plus")
                     }
                 }
@@ -32,56 +32,75 @@ struct LibraryView: View {
                 allowedContentTypes: [.movie, .video, .audio, .mpeg4Movie, .quickTimeMovie],
                 allowsMultipleSelection: true
             ) { result in
-                switch result {
-                case .success(let urls):
+                if case .success(let urls) = result {
                     for url in urls { _ = store.importFile(from: url) }
-                case .failure(let error):
-                    NSLog("GlassPlayer: импорт отменён — \(error)")
                 }
             }
         }
     }
 
-    private var empty: some View {
+    private var emptyState: some View {
         VStack(spacing: 14) {
-            Image(systemName: "folder")
-                .font(.system(size: 42, weight: .light))
-                .foregroundStyle(.secondary)
-            Text("Пока пусто")
-                .font(.headline)
-            Text("Добавь видео кнопкой «+» или скинь файлы\nв папку GlassPlayer через приложение «Файлы».")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Image(systemName: "square.stack")
+                .font(.system(size: 34, weight: .ultraLight))
+                .foregroundStyle(Theme.textTertiary)
+
+            Text("Пусто")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+
+            Text("Добавь видео кнопкой «+»\nили скинь файлы через «Файлы»")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textTertiary)
                 .multilineTextAlignment(.center)
+                .lineSpacing(3)
         }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(32)
     }
 
-    private var list: some View {
-        List {
-            ForEach(store.files, id: \.self) { url in
-                Button {
-                    engine.load(url: url, title: url.deletingPathExtension().lastPathComponent)
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "film")
-                            .foregroundStyle(.orange)
-                        Text(url.lastPathComponent)
-                            .lineLimit(2)
-                        Spacer()
-                    }
-                }
-                .swipeActions {
-                    Button(role: .destructive) {
-                        store.deleteFile(at: url)
+    private var fileList: some View {
+        ScrollView {
+            LazyVStack(spacing: 8) {
+                ForEach(store.files, id: \.self) { url in
+                    Button {
+                        engine.load(url: url, title: url.deletingPathExtension().lastPathComponent)
                     } label: {
-                        Label("Удалить", systemImage: "trash")
+                        HStack(spacing: 13) {
+                            Image(systemName: "play.rectangle")
+                                .font(.system(size: 16, weight: .light))
+                                .foregroundStyle(Theme.accent)
+                                .frame(width: 22)
+
+                            Text(url.deletingPathExtension().lastPathComponent)
+                                .font(.system(size: 14))
+                                .foregroundStyle(Theme.textPrimary)
+                                .lineLimit(1)
+
+                            Spacer(minLength: 8)
+
+                            Text(url.pathExtension.uppercased())
+                                .font(.system(size: 10, weight: .semibold))
+                                .tracking(0.5)
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 15)
+                        .card(cornerRadius: Theme.cornerSmall)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            store.deleteFile(at: url)
+                        } label: {
+                            Label("Удалить", systemImage: "trash")
+                        }
                     }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
         }
-        .listStyle(.plain)
         .refreshable { store.reloadFiles() }
     }
 }
