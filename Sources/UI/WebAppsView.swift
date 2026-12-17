@@ -6,6 +6,7 @@ struct WebAppsView: View {
 
     @EnvironmentObject private var engine: PlayerEngine
     @EnvironmentObject private var store: MediaStore
+    @ObservedObject private var stage = StageHost.shared
 
     @State private var address = ""
     @State private var editing: WebApp?
@@ -22,6 +23,7 @@ struct WebAppsView: View {
                 ScrollView {
                     VStack(spacing: 20) {
                         addressBar
+                        if !stage.currentAddress.isEmpty { currentPageRow }
                         grid
                         footnote
                     }
@@ -81,7 +83,7 @@ struct WebAppsView: View {
             TextField(
                 "",
                 text: $address,
-                prompt: Text("Открыть адрес разово").foregroundColor(Theme.textTertiary)
+                prompt: Text("Адрес или поиск").foregroundColor(Theme.textTertiary)
             )
             .font(.system(size: 14))
             .foregroundStyle(Theme.textPrimary)
@@ -213,11 +215,69 @@ struct WebAppsView: View {
 
     private func openTyped() {
         let typed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !typed.isEmpty else { return }
-        let candidate = WebApp(title: typed, urlString: typed)
-        guard let url = candidate.url else { return }
-        engine.openWeb(url, title: url.host ?? typed)
+        guard !typed.isEmpty, let url = WebAppsView.resolve(typed) else { return }
+        // Тв-вёрстка: на очках она читается лучше мобильной.
+        engine.openWeb(url, title: url.host ?? typed, desktop: true)
         address = ""
+    }
+
+    /// Адрес или поисковый запрос — различаем по пробелу и точке:
+    /// «rutube.ru» адрес, «как подключить очки» запрос.
+    static func resolve(_ typed: String) -> URL? {
+        if typed.contains("://") { return URL(string: typed) }
+
+        let looksLikeHost = !typed.contains(" ")
+            && typed.contains(".")
+            && !typed.hasPrefix(".")
+            && !typed.hasSuffix(".")
+
+        if looksLikeHost { return URL(string: "https://" + typed) }
+
+        var components = URLComponents(string: "https://duckduckgo.com/")
+        components?.queryItems = [URLQueryItem(name: "q", value: typed)]
+        return components?.url
+    }
+
+    /// Что открыто сейчас, плюс возможность закрепить это плиткой.
+    private var currentPageRow: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(Theme.accent)
+                .frame(width: 6, height: 6)
+
+            Text(stage.currentAddress)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 0)
+
+            Button(action: saveCurrentAsTile) {
+                Text(alreadySaved ? "Сохранено" : "В плитки")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(alreadySaved ? Theme.textTertiary : Theme.accent)
+            }
+            .buttonStyle(.plain)
+            .disabled(alreadySaved)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .card(cornerRadius: Theme.cornerSmall)
+    }
+
+    private var alreadySaved: Bool {
+        store.webApps.contains { $0.url?.absoluteString == stage.currentAddress }
+    }
+
+    private func saveCurrentAsTile() {
+        let raw = stage.currentAddress
+        guard let url = URL(string: raw), let host = url.host, !alreadySaved else { return }
+        var name = host
+        if name.hasPrefix("www.") { name.removeFirst(4) }
+        store.webApps.append(
+            WebApp(title: name, urlString: raw, desktopMode: true, tintHex: randomTint())
+        )
     }
 
     private func randomTint() -> String {

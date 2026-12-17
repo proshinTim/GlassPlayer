@@ -88,6 +88,10 @@ final class StageHost: NSObject, ObservableObject {
 
     /// Второе окно для входа через Apple ID, ВКонтакте и прочих OAuth-форм.
     @Published private(set) var popupOpen = false
+
+    /// Адрес открытой страницы — чтобы его было видно и можно было
+    /// закрепить плиткой, не набирая заново.
+    @Published private(set) var currentAddress = ""
     private var popupView: WKWebView?
 
     /// Команды пульта всегда идут в то окно, которое сейчас на виду.
@@ -395,8 +399,18 @@ extension StageHost: WKNavigationDelegate {
         }
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        noteAddress(of: webView)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         applyDarkMode(to: webView)
+        noteAddress(of: webView)
+    }
+
+    private func noteAddress(of view: WKWebView) {
+        guard view === activeWebView else { return }
+        currentAddress = view.url?.absoluteString ?? ""
     }
 
     func webView(
