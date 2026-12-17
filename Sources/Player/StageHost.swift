@@ -249,7 +249,10 @@ final class StageHost: NSObject, ObservableObject {
 
         let popup = WKWebView(frame: container.bounds, configuration: configuration)
         decorate(popup)
-        popup.customUserAgent = webView.customUserAgent
+        // Нативный user agent, а не десктопный: страницы входа Apple ID
+        // под macOS-Safari отдают сборку, которая в iOS WebKit рисует
+        // только шапку и дальше не оживает.
+        popup.customUserAgent = nil
         popup.uiDelegate = self
         popup.navigationDelegate = self
 
@@ -310,8 +313,9 @@ final class StageHost: NSObject, ObservableObject {
 
     /// Тёмная тема для сайтов, у которых её нет.
     func applyDarkMode(to view: WKWebView? = nil) {
-        let on = Settings.shared.webDarkMode
         let target = view ?? activeWebView
+        guard target !== popupView else { return }
+        let on = Settings.shared.webDarkMode
         target.evaluateJavaScript(
             "window.__gp && window.__gp.dark(\(on ? "true" : "false"));",
             completionHandler: nil
@@ -320,7 +324,6 @@ final class StageHost: NSObject, ObservableObject {
 
     func refreshDarkMode() {
         applyDarkMode(to: webView)
-        if let popup = popupView { applyDarkMode(to: popup) }
     }
 }
 
@@ -338,8 +341,14 @@ extension StageHost: WKUIDelegate {
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         let popup = openPopup(with: configuration)
-        // Если цель — существующий фрейм, WebKit сам загрузит запрос в новое окно.
-        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+
+        // about:blank грузить нельзя. Формы входа сплошь и рядом открывают
+        // пустое окно и вписывают содержимое сами; своей загрузкой мы
+        // затирали то, что они туда пишут — отсюда чёрный экран под шапкой.
+        if navigationAction.targetFrame == nil,
+           let url = navigationAction.request.url,
+           url.scheme != nil,
+           url.absoluteString != "about:blank" {
             popup.load(URLRequest(url: url))
         }
         return popup
@@ -379,5 +388,50 @@ extension StageHost: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         applyDarkMode(to: webView)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        report(error, in: webView)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        report(error, in: webView)
+    }
+
+    /// Вместо чёрного прямоугольника показываем, что именно не загрузилось:
+    /// на экране очков иначе не отличить сломавшийся сайт от сломавшегося нас.
+    private func report(_ error: Error, in view: WKWebView) {
+        let ns = error as NSError
+        // -999: навигацию отменили мы сами или сама страница. Это не сбой.
+        guard ns.code != NSURLErrorCancelled else { return }
+
+        let address = (ns.userInfo[NSURLErrorFailingURLStringErrorKey] as? String)
+            ?? view.url?.absoluteString
+            ?? "—"
+
+        let html = "<!DOCTYPE html><html><head><meta name=\"viewport\" "
+            + "content=\"width=device-width,initial-scale=1\"></head>"
+            + "<body style=\"margin:0;background:#000;color:#fff;"
+            + "font:16px -apple-system,sans-serif;display:flex;height:100vh;"
+            + "align-items:center;justify-content:center;text-align:center\">"
+            + "<div style=\"max-width:36em;padding:2em\">"
+            + "<div style=\"font-size:34px;color:#FF9F0A;margin-bottom:.6em\">"
+            + "Страница не загрузилась</div>"
+            + "<div style=\"opacity:.75;line-height:1.5\">"
+            + escaped(ns.localizedDescription) + "</div>"
+            + "<div style=\"opacity:.4;margin-top:1.4em;font-size:13px;word-break:break-all\">"
+            + escaped(address) + "</div></div></body></html>"
+
+        view.loadHTMLString(html, baseURL: nil)
+    }
+
+    private func escaped(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
     }
 }

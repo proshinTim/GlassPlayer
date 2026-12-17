@@ -113,6 +113,11 @@ struct RemoteView: View {
 
             Spacer(minLength: 0)
 
+            Button("Обновить") { StageHost.shared.webReload() }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .buttonStyle(.plain)
+
             Button("Закрыть") { StageHost.shared.closePopup() }
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.accent)
