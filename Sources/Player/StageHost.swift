@@ -145,8 +145,13 @@ final class StageHost: NSObject, ObservableObject {
     }
 
     private func decorate(_ view: WKWebView) {
+        // Непрозрачным. У WKWebView с isOpaque = false композитные слои
+        // умеют не отрисовываться вовсе, оставляя ровный чёрный
+        // прямоугольник — а форма входа Apple живёт именно в таком слое,
+        // в отдельном iframe с idmsa.apple.com.
+        view.isOpaque = true
         view.backgroundColor = .black
-        view.isOpaque = false
+        view.underPageBackgroundColor = .black
         view.scrollView.backgroundColor = .black
         view.scrollView.contentInsetAdjustmentBehavior = .never
         view.allowsBackForwardNavigationGestures = true
@@ -176,7 +181,11 @@ final class StageHost: NSObject, ObservableObject {
         let dy = CGFloat(settings.offsetY) * webView.bounds.height
         let transform = CGAffineTransform(translationX: dx, y: dy).scaledBy(x: scale, y: scale)
         webView.transform = transform
-        popupView?.transform = transform
+
+        // Окно входа не масштабируем: трансформация ломает тайловую
+        // отрисовку WKWebView, да и настройки картинки к форме входа
+        // отношения не имеют.
+        popupView?.transform = .identity
     }
 
     // MARK: - Что показываем
