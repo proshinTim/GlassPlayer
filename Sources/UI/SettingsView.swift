@@ -5,6 +5,8 @@ struct SettingsView: View {
     @EnvironmentObject private var settings: Settings
     @EnvironmentObject private var engine: PlayerEngine
 
+    @State private var browsing = false
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -26,6 +28,9 @@ struct SettingsView: View {
             }
             .navigationTitle("Настройки")
             .navigationBarTitleDisplayMode(.inline)
+            .fullScreenCover(isPresented: $browsing) {
+                PhoneBrowserView(start: nil)
+            }
         }
     }
 
@@ -204,6 +209,41 @@ struct SettingsView: View {
                 .padding(.vertical, 14)
             }
             .card()
+
+            VStack(spacing: 0) {
+                Button {
+                    browsing = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 15, weight: .light))
+                            .foregroundStyle(Theme.accent)
+                            .frame(width: 22)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Браузер на телефоне")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(Theme.textPrimary)
+                            Text("Войти в аккаунты пальцем, без тачпада")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+
+                        Spacer(minLength: 0)
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .card()
+
+            hint("Вход, сделанный в браузере на телефоне, действует и на очках — хранилище сессий общее. Паролей он не хранит, их подставляет связка ключей iOS.")
 
             hint("Страница инвертируется, а картинки и видео возвращаются в исходный вид. На ярких сайтах вроде ВКонтакте это заметно щадит глаза в очках. Если где-то поплыли цвета — выключи.")
         }

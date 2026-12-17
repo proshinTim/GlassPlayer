@@ -12,6 +12,7 @@ struct WebAppsView: View {
     @State private var editing: WebApp?
     @State private var creating = false
     @State private var reordering = false
+    @State private var phoneTarget: BrowseTarget?
 
     private let columns = [GridItem(.adaptive(minimum: 78, maximum: 110), spacing: 14)]
 
@@ -64,6 +65,9 @@ struct WebAppsView: View {
                         store.webApps[index] = saved
                     }
                 }
+            }
+            .fullScreenCover(item: $phoneTarget) { target in
+                PhoneBrowserView(start: target.url)
             }
             .sheet(isPresented: $reordering) {
                 WebAppReorderView()
@@ -127,6 +131,11 @@ struct WebAppsView: View {
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
+                    Button {
+                        phoneTarget = BrowseTarget(url: app.url)
+                    } label: {
+                        Label("Открыть на телефоне", systemImage: "iphone")
+                    }
                     Button {
                         editing = app
                     } label: {
@@ -396,4 +405,11 @@ private struct WebAppReorderView: View {
             }
         }
     }
+}
+
+/// Куда открыть браузер на телефоне. Обёртка нужна,
+/// потому что sheet(item:) требует Identifiable.
+struct BrowseTarget: Identifiable {
+    let id = UUID()
+    let url: URL?
 }
