@@ -1,11 +1,78 @@
 import AVFoundation
+import Combine
 import UIKit
 import WebKit
 
-/// Вид, чей backing layer — сразу AVPlayerLayer.
-final class PlayerLayerView: UIView {
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
-    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+/// Вид с двумя слоями видео: один для обычного вывода, второй — для правой
+/// половины кадра в стереорежимах. Масштаб и сдвиг считаются здесь же,
+/// чтобы картинка оставалась резкой (а не растягивалась трансформацией).
+final class DualVideoView: UIView {
+
+    let leftLayer = AVPlayerLayer()
+    let rightLayer = AVPlayerLayer()
+
+    var stereo: StereoMode = .flat { didSet { setNeedsLayout() } }
+    var zoom: CGFloat = 1 { didSet { setNeedsLayout() } }
+    var offset: CGPoint = .zero { didSet { setNeedsLayout() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        layer.addSublayer(leftLayer)
+        layer.addSublayer(rightLayer)
+        rightLayer.isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) не используется") }
+
+    func bind(_ player: AVPlayer) {
+        leftLayer.player = player
+        rightLayer.player = player
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        let box = bounds
+        guard box.width > 0, box.height > 0 else { return }
+
+        switch stereo {
+        case .flat:
+            rightLayer.isHidden = true
+            leftLayer.videoGravity = .resizeAspect
+            leftLayer.frame = fit(into: box)
+
+        case .sbsSource:
+            // Кадр уже содержит два ракурса — отдаём его целиком, без полей,
+            // иначе очки разведут по глазам не то, что нужно.
+            rightLayer.isHidden = true
+            leftLayer.videoGravity = .resize
+            leftLayer.frame = fit(into: box)
+
+        case .duplicate:
+            rightLayer.isHidden = false
+            leftLayer.videoGravity = .resizeAspect
+            rightLayer.videoGravity = .resizeAspect
+            let half = box.width / 2
+            leftLayer.frame = fit(into: CGRect(x: box.minX, y: box.minY, width: half, height: box.height))
+            rightLayer.frame = fit(into: CGRect(x: box.minX + half, y: box.minY, width: half, height: box.height))
+        }
+    }
+
+    private func fit(into base: CGRect) -> CGRect {
+        let width = base.width * zoom
+        let height = base.height * zoom
+        return CGRect(
+            x: base.midX - width / 2 + offset.x * base.width,
+            y: base.midY - height / 2 + offset.y * base.height,
+            width: width,
+            height: height
+        )
+    }
 }
 
 /// «Сцена» — единственный контейнер с картинкой (видео или веб-страница),
@@ -16,11 +83,11 @@ final class StageHost: NSObject {
     static let shared = StageHost()
 
     let container = UIView()
-    let videoView = PlayerLayerView()
+    let videoView = DualVideoView()
     let webView: WKWebView
 
-    /// Куда вернуть сцену, когда очки отключат.
     private weak var fallbackParent: UIView?
+    private var cancellables = Set<AnyCancellable>()
 
     private override init() {
         let configuration = WKWebViewConfiguration()
@@ -28,6 +95,16 @@ final class StageHost: NSObject {
         configuration.allowsPictureInPictureMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.websiteDataStore = WKWebsiteDataStore.default()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+
+        // Во все фреймы, не только в главный: плееры живут в iframe.
+        let script = WKUserScript(
+            source: WebRemoteScript.source,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: false
+        )
+        configuration.userContentController.addUserScript(script)
+
         webView = WKWebView(frame: .zero, configuration: configuration)
 
         super.init()
@@ -35,18 +112,25 @@ final class StageHost: NSObject {
         container.backgroundColor = .black
         container.clipsToBounds = true
 
-        videoView.backgroundColor = .black
-        videoView.playerLayer.player = PlayerEngine.shared.player
-        videoView.playerLayer.videoGravity = .resizeAspect
+        videoView.bind(PlayerEngine.shared.player)
 
         webView.backgroundColor = .black
         webView.isOpaque = false
         webView.scrollView.backgroundColor = .black
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsBackForwardNavigationGestures = true
+        webView.uiDelegate = self
 
         pin(videoView, into: container)
         pin(webView, into: container)
         show(.idle)
+
+        Settings.shared.geometryChanged
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.applyGeometry() }
+            .store(in: &cancellables)
+
+        applyGeometry()
     }
 
     private func pin(_ view: UIView, into parent: UIView) {
@@ -60,6 +144,21 @@ final class StageHost: NSObject {
         ])
     }
 
+    // MARK: - Геометрия
+
+    func applyGeometry() {
+        let settings = Settings.shared
+        videoView.stereo = settings.stereo
+        videoView.zoom = CGFloat(settings.zoom)
+        videoView.offset = settings.offset
+
+        // Веб-страницу масштабируем трансформацией: своего «видеогравити» у неё нет.
+        let scale = CGFloat(settings.zoom)
+        let dx = CGFloat(settings.offsetX) * webView.bounds.width
+        let dy = CGFloat(settings.offsetY) * webView.bounds.height
+        webView.transform = CGAffineTransform(translationX: dx, y: dy).scaledBy(x: scale, y: scale)
+    }
+
     // MARK: - Что показываем
 
     func show(_ mode: StageMode) {
@@ -69,14 +168,13 @@ final class StageHost: NSObject {
 
     // MARK: - Переезд между окнами
 
-    /// Прикрепить сцену к окну очков.
     func attach(to parent: UIView) {
         guard container.superview !== parent else { return }
         container.removeFromSuperview()
         pin(container, into: parent)
+        applyGeometry()
     }
 
-    /// Запомнить вид на телефоне, куда вернуться после отключения очков.
     func registerFallback(_ parent: UIView) {
         fallbackParent = parent
         if container.superview == nil || !PlayerEngine.shared.externalConnected {
@@ -84,55 +182,92 @@ final class StageHost: NSObject {
         }
     }
 
-    /// Очки отключили — вернуть картинку на телефон.
     func detach() {
         container.removeFromSuperview()
         if let fallback = fallbackParent {
             pin(container, into: fallback)
+            applyGeometry()
         }
     }
 
-    // MARK: - Веб
+    // MARK: - Веб: загрузка
 
     static let desktopUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
         + "(KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
+    private(set) var homeURL: URL?
+
     func loadWeb(_ url: URL, desktop: Bool = false) {
+        homeURL = url
         webView.customUserAgent = desktop ? StageHost.desktopUserAgent : nil
         webView.load(URLRequest(url: url))
     }
 
-    func webGoBack() {
-        if webView.canGoBack { webView.goBack() }
+    func webGoBack() { if webView.canGoBack { webView.goBack() } }
+    func webGoForward() { if webView.canGoForward { webView.goForward() } }
+    func webReload() { webView.reload() }
+    func webGoHome() { if let url = homeURL { webView.load(URLRequest(url: url)) } }
+
+    // MARK: - Веб: пульт
+
+    private func run(_ javaScript: String) {
+        webView.evaluateJavaScript(javaScript, completionHandler: nil)
     }
 
-    func webReload() {
-        webView.reload()
+    func pointerMove(dx: CGFloat, dy: CGFloat) {
+        run("window.__gp && window.__gp.move(\(Int(dx)), \(Int(dy)));")
     }
 
-    private func runOnVideos(_ body: String) {
-        let script = "(function(){var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){try{\(body)}catch(e){}}return vs.length;})();"
-        webView.evaluateJavaScript(script, completionHandler: nil)
+    func pointerTap() {
+        run("window.__gp && window.__gp.tap();")
     }
 
-    func webPlay()  { runOnVideos("vs[i].play();") }
-    func webPause() { runOnVideos("vs[i].pause();") }
-
-    func webToggle() {
-        let script = """
-        (function(){
-          var vs = document.querySelectorAll('video');
-          for (var i = 0; i < vs.length; i++) {
-            try { vs[i].paused ? vs[i].play() : vs[i].pause(); } catch (e) {}
-          }
-          return vs.length;
-        })();
-        """
-        webView.evaluateJavaScript(script, completionHandler: nil)
+    func pointerCenter() {
+        run("window.__gp && window.__gp.center();")
     }
 
-    func webSeek(by delta: Double) {
-        runOnVideos("vs[i].currentTime = vs[i].currentTime + (\(delta));")
+    func pointerScroll(dx: CGFloat, dy: CGFloat) {
+        run("window.__gp && window.__gp.scroll(\(Int(dx)), \(Int(dy)));")
+    }
+
+    func showPointer(_ on: Bool) {
+        run("window.__gp && window.__gp.showCursor(\(on ? "true" : "false"));")
+    }
+
+    func typeIntoPage(_ text: String) {
+        let escaped = text
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "\n", with: " ")
+        run("window.__gp && window.__gp.type('\(escaped)');")
+    }
+
+    func pressKey(_ key: String) {
+        run("window.__gp && window.__gp.key('\(key)');")
+    }
+
+    func webPlay()  { run("window.__gp && window.__gp.video('play');") }
+    func webPause() { run("window.__gp && window.__gp.video('pause');") }
+    func webToggle() { run("window.__gp && window.__gp.video('toggle');") }
+    func webSeek(by delta: Double) { run("window.__gp && window.__gp.video('seek', \(delta));") }
+}
+
+// MARK: - Ссылки, открывающие новое окно
+
+extension StageHost: WKUIDelegate {
+
+    /// Без этого ссылки с target="_blank" просто не работают: WKWebView
+    /// по умолчанию отказывается создавать второе окно и молча их игнорирует.
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+            webView.load(URLRequest(url: url))
+        }
+        return nil
     }
 }

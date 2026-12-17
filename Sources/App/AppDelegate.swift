@@ -10,6 +10,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         Theme.applyAppearance()
 
         // Прогреваем синглтоны до появления сцен.
+        _ = Settings.shared
         _ = PlayerEngine.shared
         _ = StageHost.shared
         return true

@@ -3,93 +3,129 @@ import SwiftUI
 struct RemoteView: View {
 
     @EnvironmentObject private var engine: PlayerEngine
+    @EnvironmentObject private var settings: Settings
+
+    @State private var typing = false
+    @State private var typedText = ""
 
     var body: some View {
         NavigationStack {
             ZStack {
                 Theme.background.ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    stage
-                        .padding(.horizontal, 20)
+                VStack(spacing: 14) {
+                    header
 
-                    titleBlock
-                        .padding(.horizontal, 24)
-                        .padding(.top, 26)
-
-                    if engine.mode == .video {
-                        scrubber
-                            .padding(.horizontal, 24)
-                            .padding(.top, 22)
+                    if engine.mode == .web {
+                        TrackpadSurface()
+                            .frame(maxHeight: .infinity)
+                        webToolbar
+                    } else {
+                        if engine.duration > 0 || engine.mode == .video {
+                            scrubber
+                        }
+                        Spacer(minLength: 0)
                     }
-
-                    Spacer(minLength: 20)
 
                     transport
 
-                    Spacer(minLength: 24)
-
                     dimButton
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 18)
                 }
-                .padding(.top, 8)
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+                .padding(.bottom, 14)
             }
             .navigationTitle("Пульт")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $typing) {
+                KeyboardSheet(text: $typedText)
+            }
         }
     }
 
-    // MARK: - Картинка
+    // MARK: - Верх: картинка или компактный статус
 
-    private var stage: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                .fill(Color.black)
+    @ViewBuilder
+    private var header: some View {
+        if engine.externalConnected {
+            HStack(spacing: 12) {
+                Image(systemName: "eyeglasses")
+                    .font(.system(size: 22, weight: .ultraLight))
+                    .foregroundStyle(Theme.accent)
 
-            if engine.externalConnected {
-                VStack(spacing: 12) {
-                    Image(systemName: "eyeglasses")
-                        .font(.system(size: 34, weight: .ultraLight))
-                    Text("На очках")
-                        .font(.system(size: 13, weight: .medium))
-                        .tracking(0.3)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(engine.title)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    Text("Выведено на очки · \(settings.stereo.title)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textSecondary)
                 }
-                .foregroundStyle(Theme.textSecondary)
-            } else {
-                StageView()
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 15)
+            .padding(.vertical, 14)
+            .card(cornerRadius: Theme.cornerSmall)
+        } else {
+            VStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                        .fill(Color.black)
+                    StageView()
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                }
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                        .stroke(Theme.hairline, lineWidth: 1)
+                )
+
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Theme.textTertiary)
+                        .frame(width: 5, height: 5)
+                    Text(engine.title)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                }
             }
         }
-        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                .stroke(Theme.hairline, lineWidth: 1)
-        )
     }
 
-    // MARK: - Название и статус
+    // MARK: - Навигация по сайту
 
-    private var titleBlock: some View {
-        VStack(spacing: 7) {
-            Text(engine.title)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(engine.externalConnected ? Theme.accent : Theme.textTertiary)
-                    .frame(width: 5, height: 5)
-
-                Text(engine.externalConnected ? "Внешний дисплей" : "Экран телефона")
-                    .font(.system(size: 12))
-                    .tracking(0.2)
-                    .foregroundStyle(Theme.textSecondary)
+    private var webToolbar: some View {
+        HStack(spacing: 0) {
+            toolButton("chevron.left", "Назад") { StageHost.shared.webGoBack() }
+            toolButton("chevron.right", "Вперёд") { StageHost.shared.webGoForward() }
+            toolButton("house", "Домой") { StageHost.shared.webGoHome() }
+            toolButton("arrow.clockwise", "Обновить") { StageHost.shared.webReload() }
+            toolButton("scope", "Центр") { StageHost.shared.pointerCenter() }
+            toolButton("keyboard", "Ввод") {
+                typedText = ""
+                typing = true
             }
         }
-        .frame(maxWidth: .infinity)
+        .padding(.vertical, 11)
+        .card(cornerRadius: Theme.cornerSmall)
+    }
+
+    private func toolButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .light))
+                Text(label)
+                    .font(.system(size: 9))
+            }
+            .foregroundStyle(Theme.textPrimary)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Перемотка
@@ -115,10 +151,10 @@ struct RemoteView: View {
     // MARK: - Транспорт
 
     private var transport: some View {
-        HStack(spacing: 40) {
+        HStack(spacing: 38) {
             Button { engine.seek(by: -10) } label: {
                 Image(systemName: "gobackward.10")
-                    .font(.system(size: 26, weight: .light))
+                    .font(.system(size: 24, weight: .light))
                     .foregroundStyle(Theme.textPrimary)
             }
 
@@ -127,16 +163,16 @@ struct RemoteView: View {
                     Circle().fill(Theme.surfaceRaised)
                     Circle().stroke(Theme.hairline, lineWidth: 1)
                     Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 26))
+                        .font(.system(size: 24))
                         .foregroundStyle(Theme.accent)
                         .offset(x: engine.isPlaying ? 0 : 2)
                 }
-                .frame(width: 78, height: 78)
+                .frame(width: 70, height: 70)
             }
 
             Button { engine.seek(by: 10) } label: {
                 Image(systemName: "goforward.10")
-                    .font(.system(size: 26, weight: .light))
+                    .font(.system(size: 24, weight: .light))
                     .foregroundStyle(Theme.textPrimary)
             }
         }
@@ -157,7 +193,7 @@ struct RemoteView: View {
             }
             .foregroundStyle(engine.mode == .idle ? Theme.textTertiary : Theme.accent)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
+            .padding(.vertical, 15)
             .card(cornerRadius: 15)
         }
         .buttonStyle(.plain)
@@ -176,9 +212,85 @@ struct RemoteView: View {
     }
 }
 
+// MARK: - Ввод текста в поле на странице
+
+private struct KeyboardSheet: View {
+
+    @Binding var text: String
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Theme.background.ignoresSafeArea()
+
+                VStack(spacing: 16) {
+                    Text("Сначала наведи курсор на поле ввода и нажми на тачпаде — потом печатай здесь.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textTertiary)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(3)
+
+                    TextField(
+                        "",
+                        text: $text,
+                        prompt: Text("Текст для страницы").foregroundColor(Theme.textTertiary)
+                    )
+                    .font(.system(size: 16))
+                    .foregroundStyle(Theme.textPrimary)
+                    .autocorrectionDisabled()
+                    .focused($focused)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 15)
+                    .card(cornerRadius: Theme.cornerSmall)
+                    .onChange(of: text) { newValue in
+                        StageHost.shared.typeIntoPage(newValue)
+                    }
+
+                    HStack(spacing: 10) {
+                        actionButton("Стереть") {
+                            text = ""
+                            StageHost.shared.typeIntoPage("")
+                        }
+                        actionButton("Enter") {
+                            StageHost.shared.typeIntoPage(text)
+                            StageHost.shared.pressKey("Enter")
+                            dismiss()
+                        }
+                    }
+
+                    Spacer()
+                }
+                .padding(20)
+            }
+            .navigationTitle("Клавиатура")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Готово") { dismiss() }
+                }
+            }
+            .onAppear { focused = true }
+        }
+    }
+
+    private func actionButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Theme.accent)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .card(cornerRadius: Theme.cornerSmall)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 // MARK: - Тонкая полоса перемотки
 
-private struct Scrubber: View {
+struct Scrubber: View {
 
     let value: Double
     let total: Double

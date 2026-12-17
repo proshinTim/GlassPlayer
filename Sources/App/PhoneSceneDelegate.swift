@@ -16,6 +16,7 @@ final class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
             rootView: RootView()
                 .environmentObject(PlayerEngine.shared)
                 .environmentObject(MediaStore.shared)
+                .environmentObject(Settings.shared)
         )
         root.overrideUserInterfaceStyle = .dark
 

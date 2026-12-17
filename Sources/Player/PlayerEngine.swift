@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import CoreImage
 import MediaPlayer
 import UIKit
 
@@ -29,6 +30,9 @@ final class PlayerEngine: NSObject, ObservableObject {
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
     private var savedBrightness: CGFloat = 0.5
+    private var currentURL: URL?
+    private var lastColourSignature = ""
+    private var cancellables = Set<AnyCancellable>()
 
     private override init() {
         super.init()
@@ -61,6 +65,13 @@ final class PlayerEngine: NSObject, ObservableObject {
                 self.refreshNowPlaying()
             }
         }
+
+        // Ползунки цвета дёргают сигнал на каждое движение — ждём, пока рука
+        // остановится, иначе плеер будет пересобираться десятки раз подряд.
+        Settings.shared.geometryChanged
+            .debounce(for: .seconds(0.5), scheduler: RunLoop.main)
+            .sink { [weak self] in self?.reapplyPictureSettings() }
+            .store(in: &cancellables)
     }
 
     // MARK: - Аудио
@@ -124,10 +135,94 @@ final class PlayerEngine: NSObject, ObservableObject {
         self.title = title
         self.position = 0
         self.duration = 0
+        self.currentURL = url
         mode = .video
         StageHost.shared.show(.video)
-        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+
+        let item = AVPlayerItem(url: url)
+        applyPictureSettings(to: item, url: url)
+        player.replaceCurrentItem(with: item)
         play()
+    }
+
+    // MARK: - Качество и цвет
+
+    /// Снимаем ограничения iOS на качество потока и, для локальных файлов,
+    /// вешаем цветокоррекцию через Core Image.
+    private func applyPictureSettings(to item: AVPlayerItem, url: URL) {
+        let settings = Settings.shared
+
+        if settings.unlockQuality {
+            // По умолчанию iOS занижает битрейт и разрешение — особенно
+            // когда картинка идёт на внешний дисплей. Просим максимум.
+            item.preferredPeakBitRate = 0
+            item.preferredPeakBitRateForExpensiveNetworks = 0
+            item.preferredMaximumResolution = .zero
+            item.preferredMaximumResolutionForExpensiveNetworks = .zero
+        }
+
+        lastColourSignature = Self.colourSignature(settings)
+
+        guard url.isFileURL, settings.hasColorAdjustments else {
+            item.videoComposition = nil
+            return
+        }
+
+        let brightness = Float(settings.brightness)
+        let contrast = Float(settings.contrast)
+        let saturation = Float(settings.saturation)
+        let sharpness = Float(settings.sharpness)
+        let context = CIContext(options: [.useSoftwareRenderer: false])
+
+        item.videoComposition = AVVideoComposition(
+            asset: item.asset,
+            applyingCIFiltersWithHandler: { request in
+                var image = request.sourceImage
+
+                if let colour = CIFilter(name: "CIColorControls") {
+                    colour.setValue(image, forKey: kCIInputImageKey)
+                    colour.setValue(brightness, forKey: kCIInputBrightnessKey)
+                    colour.setValue(contrast, forKey: kCIInputContrastKey)
+                    colour.setValue(saturation, forKey: kCIInputSaturationKey)
+                    image = colour.outputImage ?? image
+                }
+
+                if sharpness > 0.001, let sharpen = CIFilter(name: "CISharpenLuminance") {
+                    sharpen.setValue(image, forKey: kCIInputImageKey)
+                    sharpen.setValue(sharpness, forKey: kCIInputSharpnessKey)
+                    image = sharpen.outputImage ?? image
+                }
+
+                request.finish(
+                    with: image.cropped(to: request.sourceImage.extent),
+                    context: context
+                )
+            }
+        )
+    }
+
+    private static func colourSignature(_ settings: Settings) -> String {
+        "\(settings.brightness)|\(settings.contrast)|\(settings.saturation)|\(settings.sharpness)|\(settings.unlockQuality)"
+    }
+
+    /// Цвет поменяли на ходу. Пересобрать элемент — единственный способ
+    /// подменить видеокомпозицию, поэтому делаем это аккуратно и с сохранением позиции.
+    private func reapplyPictureSettings() {
+        guard mode == .video,
+              let url = currentURL,
+              url.isFileURL,
+              player.currentItem != nil,
+              lastColourSignature != Self.colourSignature(Settings.shared)
+        else { return }
+
+        let wasPlaying = isPlaying
+        let time = player.currentTime()
+
+        let item = AVPlayerItem(url: url)
+        applyPictureSettings(to: item, url: url)
+        player.replaceCurrentItem(with: item)
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        if wasPlaying { player.play() }
     }
 
     func openWeb(_ url: URL, title: String, desktop: Bool = false) {

@@ -25,6 +25,10 @@ struct RootView: View {
                 WebAppsView()
                     .tabItem { Label("Сайты", systemImage: "square.grid.2x2") }
                     .tag(3)
+
+                SettingsView()
+                    .tabItem { Label("Настройки", systemImage: "slider.horizontal.3") }
+                    .tag(4)
             }
 
             if engine.dimmed {

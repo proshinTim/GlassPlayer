@@ -33,6 +33,12 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
+
 	<key>UIRequiresFullScreen</key>
 	<false/>
 	<key>UIStatusBarHidden</key>
