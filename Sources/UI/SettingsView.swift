@@ -16,6 +16,7 @@ struct SettingsView: View {
                         geometrySection
                         colorSection
                         qualitySection
+                        sitesSection
                         trackpadSection
                     }
                     .padding(.horizontal, 16)
@@ -181,6 +182,32 @@ struct SettingsView: View {
     }
 
     // MARK: - Тачпад
+
+    private var sitesSection: some View {
+        VStack(spacing: 10) {
+            SectionLabel("Сайты")
+
+            VStack(spacing: 0) {
+                Toggle(isOn: $settings.webDarkMode) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Тёмная тема принудительно")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                        Text("Затемняет сайты, у которых своей тёмной темы нет")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(Theme.accent)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 14)
+            }
+            .card()
+
+            hint("Страница инвертируется, а картинки и видео возвращаются в исходный вид. На ярких сайтах вроде ВКонтакте это заметно щадит глаза в очках. Если где-то поплыли цвета — выключи.")
+        }
+    }
 
     private var trackpadSection: some View {
         VStack(spacing: 10) {

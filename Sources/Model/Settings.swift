@@ -61,6 +61,9 @@ final class Settings: ObservableObject {
     /// Снимать ограничения iOS на битрейт и разрешение потока.
     @Published var unlockQuality: Bool = true { didSet { save() } }
 
+    /// Принудительная тёмная тема для сайтов, у которых своей нет.
+    @Published var webDarkMode: Bool = false { didSet { save(); notify() } }
+
     // MARK: - Тачпад
 
     @Published var pointerSpeed: Double = 1.6 { didSet { save() } }
@@ -103,6 +106,7 @@ final class Settings: ObservableObject {
         var saturation: Double
         var sharpness: Double
         var unlockQuality: Bool
+        var webDarkMode: Bool?
         var pointerSpeed: Double
         var naturalScroll: Bool
     }
@@ -122,6 +126,7 @@ final class Settings: ObservableObject {
         saturation = snapshot.saturation
         sharpness = snapshot.sharpness
         unlockQuality = snapshot.unlockQuality
+        webDarkMode = snapshot.webDarkMode ?? false
         pointerSpeed = snapshot.pointerSpeed
         naturalScroll = snapshot.naturalScroll
         loading = false
@@ -139,6 +144,7 @@ final class Settings: ObservableObject {
             saturation: saturation,
             sharpness: sharpness,
             unlockQuality: unlockQuality,
+            webDarkMode: webDarkMode,
             pointerSpeed: pointerSpeed,
             naturalScroll: naturalScroll
         )

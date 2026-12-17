@@ -86,11 +86,34 @@ enum WebRemoteScript {
         } catch (e) {}
       }
 
+      /// Многие плееры слушают только касания, а не мышь — поэтому шлём и то, и другое.
+      function dispatchTouch(el, type, px, py) {
+        if (!window.Touch || !window.TouchEvent) { return; }
+        try {
+          var t = new Touch({
+            identifier: 1, target: el,
+            clientX: px, clientY: py,
+            pageX: px, pageY: py,
+            screenX: px, screenY: py,
+            radiusX: 10, radiusY: 10, force: 1
+          });
+          var ended = (type === 'touchend');
+          el.dispatchEvent(new TouchEvent(type, {
+            bubbles: true, cancelable: true, composed: true,
+            touches: ended ? [] : [t],
+            targetTouches: ended ? [] : [t],
+            changedTouches: [t]
+          }));
+        } catch (e) {}
+      }
+
       function doTap(px, py) {
         var el = document.elementFromPoint(px, py);
         if (forwardToFrame(el, px, py, 'tap')) { return 'iframe'; }
         if (!el) { return 'none'; }
-        var seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+
+        dispatchTouch(el, 'touchstart', px, py);
+        var seq = ['pointerdown', 'mousedown', 'pointerup', 'mouseup'];
         for (var i = 0; i < seq.length; i++) {
           var t = seq[i];
           try {
@@ -101,6 +124,8 @@ enum WebRemoteScript {
             }
           } catch (e) {}
         }
+        dispatchTouch(el, 'touchend', px, py);
+        try { el.dispatchEvent(new MouseEvent('click', mkInit('click', px, py))); } catch (e) {}
         try { if (el.focus) { el.focus({ preventScroll: true }); } } catch (e) {}
         return (el.tagName || '?');
       }
@@ -170,6 +195,86 @@ enum WebRemoteScript {
         }
       }
 
+      // ---- Видео: выбор, разворот на весь экран ----
+
+      function pickVideo() {
+        var vs = document.querySelectorAll('video');
+        var best = null, bestArea = 0;
+        for (var i = 0; i < vs.length; i++) {
+          var r = vs[i].getBoundingClientRect();
+          var area = r.width * r.height;
+          if (!vs[i].paused) { area += 1e7; }
+          if (area > bestArea) { bestArea = area; best = vs[i]; }
+        }
+        return best;
+      }
+
+      var EXPAND_ID = '__gp_expand';
+
+      function applyExpandCSS() {
+        if (document.getElementById(EXPAND_ID)) { return; }
+        var style = document.createElement('style');
+        style.id = EXPAND_ID;
+        style.textContent =
+          'video{position:fixed !important;left:0 !important;top:0 !important;' +
+          'width:100vw !important;height:100vh !important;max-width:none !important;' +
+          'max-height:none !important;z-index:2147483646 !important;' +
+          'background:#000 !important;object-fit:contain !important;margin:0 !important;}';
+        (document.head || document.documentElement).appendChild(style);
+      }
+
+      function removeExpandCSS() {
+        var s = document.getElementById(EXPAND_ID);
+        if (s && s.parentNode) { s.parentNode.removeChild(s); }
+      }
+
+      function doExpand() {
+        if (document.fullscreenElement || document.webkitFullscreenElement) {
+          try { (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) {}
+          return 'exit';
+        }
+        if (document.getElementById(EXPAND_ID)) { removeExpandCSS(); return 'off'; }
+
+        var v = pickVideo();
+        if (!v) { return 'novideo'; }
+
+        // Сначала честный Fullscreen API: кадр остаётся в нашем окне,
+        // то есть на очках. Нативный webkitEnterFullscreen сюда не годится —
+        // он утащил бы видео обратно на телефон.
+        try { if (v.requestFullscreen) { v.requestFullscreen(); return 'api'; } } catch (e) {}
+        try { if (v.webkitRequestFullscreen) { v.webkitRequestFullscreen(); return 'webkit'; } } catch (e) {}
+
+        applyExpandCSS();
+        return 'css';
+      }
+
+      // ---- Тёмная тема ----
+
+      var DARK_ID = '__gp_dark';
+
+      function setDark(on) {
+        var existing = document.getElementById(DARK_ID);
+        if (!on) {
+          if (existing && existing.parentNode) { existing.parentNode.removeChild(existing); }
+          return false;
+        }
+        if (existing) { return true; }
+
+        var style = document.createElement('style');
+        style.id = DARK_ID;
+        // Инвертируем всю страницу, затем возвращаем в исходный вид картинки,
+        // видео и вложенные фреймы — у фреймов своя копия скрипта, она
+        // затемнит их содержимое отдельно и без двойной инверсии.
+        style.textContent = [
+          'html{filter:invert(1) hue-rotate(180deg) !important;background:#111 !important;}',
+          'img,video,picture,canvas,svg,embed,object,iframe,[style*="background-image"]',
+          '{filter:invert(1) hue-rotate(180deg) !important;}',
+          '[data-gp="cursor"]{filter:invert(1) hue-rotate(180deg) !important;}'
+        ].join('');
+        (document.head || document.documentElement).appendChild(style);
+        return true;
+      }
+
       window.addEventListener('message', function (e) {
         var d = e.data;
         if (!d || typeof d !== 'object' || !d.__gp) { return; }
@@ -197,6 +302,8 @@ enum WebRemoteScript {
           else if (k === 'Backspace') { doKey('Backspace', 8); }
           else if (k === 'Escape') { doKey('Escape', 27); }
         },
+        expand: function () { return doExpand(); },
+        dark: function (on) { return setDark(on); },
         video: function (cmd, arg) {
           var vs = document.querySelectorAll('video');
           for (var i = 0; i < vs.length; i++) {

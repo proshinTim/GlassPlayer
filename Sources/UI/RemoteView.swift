@@ -4,6 +4,7 @@ struct RemoteView: View {
 
     @EnvironmentObject private var engine: PlayerEngine
     @EnvironmentObject private var settings: Settings
+    @ObservedObject private var stage = StageHost.shared
 
     @State private var typing = false
     @State private var typedText = ""
@@ -17,6 +18,7 @@ struct RemoteView: View {
                     header
 
                     if engine.mode == .web {
+                        if stage.popupOpen { popupBanner }
                         TrackpadSurface()
                             .frame(maxHeight: .infinity)
                         webToolbar
@@ -97,13 +99,37 @@ struct RemoteView: View {
 
     // MARK: - Навигация по сайту
 
+    /// Окно входа через Apple ID и подобные: видно, где ты,
+    /// и чем его закрыть, не перезагружая сайт.
+    private var popupBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "person.badge.key")
+                .font(.system(size: 14, weight: .light))
+                .foregroundStyle(Theme.accent)
+
+            Text("Окно входа")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+
+            Spacer(minLength: 0)
+
+            Button("Закрыть") { StageHost.shared.closePopup() }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.accent)
+                .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 12)
+        .card(cornerRadius: Theme.cornerSmall)
+    }
+
     private var webToolbar: some View {
         HStack(spacing: 0) {
             toolButton("chevron.left", "Назад") { StageHost.shared.webGoBack() }
-            toolButton("chevron.right", "Вперёд") { StageHost.shared.webGoForward() }
             toolButton("house", "Домой") { StageHost.shared.webGoHome() }
             toolButton("arrow.clockwise", "Обновить") { StageHost.shared.webReload() }
             toolButton("scope", "Центр") { StageHost.shared.pointerCenter() }
+            toolButton("arrow.up.left.and.arrow.down.right", "Экран") { StageHost.shared.toggleExpand() }
             toolButton("keyboard", "Ввод") {
                 typedText = ""
                 typing = true

@@ -78,13 +78,20 @@ final class DualVideoView: UIView {
 /// «Сцена» — единственный контейнер с картинкой (видео или веб-страница),
 /// который переезжает между окном телефона и окном очков.
 /// Переезд не пересоздаёт ни плеер, ни WKWebView, поэтому воспроизведение не рвётся.
-final class StageHost: NSObject {
+final class StageHost: NSObject, ObservableObject {
 
     static let shared = StageHost()
 
     let container = UIView()
     let videoView = DualVideoView()
     let webView: WKWebView
+
+    /// Второе окно для входа через Apple ID, ВКонтакте и прочих OAuth-форм.
+    @Published private(set) var popupOpen = false
+    private var popupView: WKWebView?
+
+    /// Команды пульта всегда идут в то окно, которое сейчас на виду.
+    private var activeWebView: WKWebView { popupView ?? webView }
 
     private weak var fallbackParent: UIView?
     private var cancellables = Set<AnyCancellable>()
@@ -96,6 +103,10 @@ final class StageHost: NSObject {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.websiteDataStore = WKWebsiteDataStore.default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+
+        // Без этого Fullscreen API в WKWebView выключен, и кнопка «во весь экран»
+        // на любом сайте просто ничего не делает.
+        configuration.preferences.isElementFullscreenEnabled = true
 
         // Во все фреймы, не только в главный: плееры живут в iframe.
         let script = WKUserScript(
@@ -114,12 +125,9 @@ final class StageHost: NSObject {
 
         videoView.bind(PlayerEngine.shared.player)
 
-        webView.backgroundColor = .black
-        webView.isOpaque = false
-        webView.scrollView.backgroundColor = .black
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
-        webView.allowsBackForwardNavigationGestures = true
+        decorate(webView)
         webView.uiDelegate = self
+        webView.navigationDelegate = self
 
         pin(videoView, into: container)
         pin(webView, into: container)
@@ -127,10 +135,21 @@ final class StageHost: NSObject {
 
         Settings.shared.geometryChanged
             .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.applyGeometry() }
+            .sink { [weak self] in
+                self?.applyGeometry()
+                self?.refreshDarkMode()
+            }
             .store(in: &cancellables)
 
         applyGeometry()
+    }
+
+    private func decorate(_ view: WKWebView) {
+        view.backgroundColor = .black
+        view.isOpaque = false
+        view.scrollView.backgroundColor = .black
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.allowsBackForwardNavigationGestures = true
     }
 
     private func pin(_ view: UIView, into parent: UIView) {
@@ -152,11 +171,12 @@ final class StageHost: NSObject {
         videoView.zoom = CGFloat(settings.zoom)
         videoView.offset = settings.offset
 
-        // Веб-страницу масштабируем трансформацией: своего «видеогравити» у неё нет.
         let scale = CGFloat(settings.zoom)
         let dx = CGFloat(settings.offsetX) * webView.bounds.width
         let dy = CGFloat(settings.offsetY) * webView.bounds.height
-        webView.transform = CGAffineTransform(translationX: dx, y: dy).scaledBy(x: scale, y: scale)
+        let transform = CGAffineTransform(translationX: dx, y: dy).scaledBy(x: scale, y: scale)
+        webView.transform = transform
+        popupView?.transform = transform
     }
 
     // MARK: - Что показываем
@@ -164,6 +184,7 @@ final class StageHost: NSObject {
     func show(_ mode: StageMode) {
         videoView.isHidden = (mode != .video)
         webView.isHidden = (mode != .web)
+        popupView?.isHidden = (mode != .web)
     }
 
     // MARK: - Переезд между окнами
@@ -199,33 +220,66 @@ final class StageHost: NSObject {
     private(set) var homeURL: URL?
 
     func loadWeb(_ url: URL, desktop: Bool = false) {
+        closePopup()
         homeURL = url
         webView.customUserAgent = desktop ? StageHost.desktopUserAgent : nil
         webView.load(URLRequest(url: url))
     }
 
-    func webGoBack() { if webView.canGoBack { webView.goBack() } }
-    func webGoForward() { if webView.canGoForward { webView.goForward() } }
-    func webReload() { webView.reload() }
-    func webGoHome() { if let url = homeURL { webView.load(URLRequest(url: url)) } }
+    func webGoBack() {
+        if let popup = popupView {
+            if popup.canGoBack { popup.goBack() } else { closePopup() }
+            return
+        }
+        if webView.canGoBack { webView.goBack() }
+    }
+
+    func webGoForward() { activeWebView.goForward() }
+    func webReload() { activeWebView.reload() }
+
+    func webGoHome() {
+        closePopup()
+        if let url = homeURL { webView.load(URLRequest(url: url)) }
+    }
+
+    // MARK: - Всплывающее окно
+
+    private func openPopup(with configuration: WKWebViewConfiguration) -> WKWebView {
+        closePopup()
+
+        let popup = WKWebView(frame: container.bounds, configuration: configuration)
+        decorate(popup)
+        popup.customUserAgent = webView.customUserAgent
+        popup.uiDelegate = self
+        popup.navigationDelegate = self
+
+        pin(popup, into: container)
+        container.bringSubviewToFront(popup)
+
+        popupView = popup
+        popupOpen = true
+        applyGeometry()
+        return popup
+    }
+
+    func closePopup() {
+        popupView?.removeFromSuperview()
+        popupView = nil
+        popupOpen = false
+    }
 
     // MARK: - Веб: пульт
 
     private func run(_ javaScript: String) {
-        webView.evaluateJavaScript(javaScript, completionHandler: nil)
+        activeWebView.evaluateJavaScript(javaScript, completionHandler: nil)
     }
 
     func pointerMove(dx: CGFloat, dy: CGFloat) {
         run("window.__gp && window.__gp.move(\(Int(dx)), \(Int(dy)));")
     }
 
-    func pointerTap() {
-        run("window.__gp && window.__gp.tap();")
-    }
-
-    func pointerCenter() {
-        run("window.__gp && window.__gp.center();")
-    }
+    func pointerTap() { run("window.__gp && window.__gp.tap();") }
+    func pointerCenter() { run("window.__gp && window.__gp.center();") }
 
     func pointerScroll(dx: CGFloat, dy: CGFloat) {
         run("window.__gp && window.__gp.scroll(\(Int(dx)), \(Int(dy)));")
@@ -234,6 +288,8 @@ final class StageHost: NSObject {
     func showPointer(_ on: Bool) {
         run("window.__gp && window.__gp.showCursor(\(on ? "true" : "false"));")
     }
+
+    func toggleExpand() { run("window.__gp && window.__gp.expand();") }
 
     func typeIntoPage(_ text: String) {
         let escaped = text
@@ -251,23 +307,77 @@ final class StageHost: NSObject {
     func webPause() { run("window.__gp && window.__gp.video('pause');") }
     func webToggle() { run("window.__gp && window.__gp.video('toggle');") }
     func webSeek(by delta: Double) { run("window.__gp && window.__gp.video('seek', \(delta));") }
+
+    /// Тёмная тема для сайтов, у которых её нет.
+    func applyDarkMode(to view: WKWebView? = nil) {
+        let on = Settings.shared.webDarkMode
+        let target = view ?? activeWebView
+        target.evaluateJavaScript(
+            "window.__gp && window.__gp.dark(\(on ? "true" : "false"));",
+            completionHandler: nil
+        )
+    }
+
+    func refreshDarkMode() {
+        applyDarkMode(to: webView)
+        if let popup = popupView { applyDarkMode(to: popup) }
+    }
 }
 
-// MARK: - Ссылки, открывающие новое окно
+// MARK: - Новые окна
 
 extension StageHost: WKUIDelegate {
 
-    /// Без этого ссылки с target="_blank" просто не работают: WKWebView
-    /// по умолчанию отказывается создавать второе окно и молча их игнорирует.
+    /// Вход через Apple ID и подобные формы открываются через `window.open`.
+    /// Если не создать настоящее второе окно, `window.open()` вернёт null,
+    /// страница напишет в пустоту — и пользователь увидит белый лист.
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
+        let popup = openPopup(with: configuration)
+        // Если цель — существующий фрейм, WebKit сам загрузит запрос в новое окно.
         if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
-            webView.load(URLRequest(url: url))
+            popup.load(URLRequest(url: url))
         }
-        return nil
+        return popup
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        if webView === popupView { closePopup() }
+    }
+}
+
+// MARK: - Навигация
+
+extension StageHost: WKNavigationDelegate {
+
+    /// Сайты вроде ВКонтакте уводят на `vk://…`, и iOS послушно открывает
+    /// нативное приложение, выкидывая нас с очков. Пропускаем только веб-схемы.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+
+        let scheme = (url.scheme ?? "").lowercased()
+        let webSchemes: Set<String> = ["http", "https", "about", "data", "blob", "file"]
+
+        if webSchemes.contains(scheme) {
+            decisionHandler(.allow)
+        } else {
+            NSLog("GlassPlayer: заблокирован переход в приложение — \(scheme)://…")
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        applyDarkMode(to: webView)
     }
 }
