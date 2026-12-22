@@ -21,7 +21,7 @@ enum AnimeAPI {
 
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForRequest = 12
         configuration.httpAdditionalHeaders = ["User-Agent": "GlassPlayer"]
         return URLSession(configuration: configuration)
     }()
@@ -67,11 +67,15 @@ enum AnimeAPI {
 
     // MARK: - Аккаунт
 
-    static func signIn(email: String, password: String) async throws -> AniNetAccount.Profile {
+    static func signIn(
+        email: String, password: String
+    ) async throws -> (profile: AniNetAccount.Profile, tokens: AniNetTokens) {
         struct Answer: Decodable {
             let error: Bool?
             let userId: Int?
             let name: String?
+            let token: String?
+            let refreshToken: String?
         }
 
         guard let url = URL(string: base + "Login") else { throw AnimeAPIError.badAddress }
@@ -85,9 +89,92 @@ enum AnimeAPI {
             throw AnimeAPIError.badStatus(http.statusCode)
         }
         guard let answer = try? JSONDecoder().decode(Answer.self, from: data),
-              answer.error != true, let id = answer.userId, id > 0
+              answer.error != true, let id = answer.userId, id > 0,
+              let token = answer.token, let refreshToken = answer.refreshToken
         else { throw AnimeAPIError.signInRefused }
-        return AniNetAccount.Profile(userId: id, name: answer.name ?? "AniNet")
+        return (
+            AniNetAccount.Profile(userId: id, name: answer.name ?? "AniNet"),
+            AniNetTokens(token: token, refreshToken: refreshToken)
+        )
+    }
+
+    /// nil — сервер отказал, нужен новый вход.
+    static func renew(_ tokens: AniNetTokens) async throws -> AniNetTokens? {
+        let (data, status) = try await send(
+            "POST", "RefreshToken",
+            body: try JSONEncoder().encode(tokens.refreshToken),
+            type: "application/json-patch+json"
+        )
+        if status >= 500 { throw AnimeAPIError.badStatus(status) }
+        guard status == 200 else { return nil }
+        return try? JSONDecoder().decode(AniNetTokens.self, from: data)
+    }
+
+    // MARK: - Место просмотра
+
+    static func latestWatch(userId: Int) async throws -> [WatchRecord] {
+        struct Item: Decodable {
+            let anime: AnimeCard
+            let episode: RemoteEpisode
+        }
+        let data = try await fetch(base + "LatestWatch", ["userId": "\(userId)", "skip": "0", "take": "30"])
+        guard !data.isEmpty else { return [] }
+        return try JSONDecoder().decode([Item]?.self, from: data)?.compactMap {
+            $0.episode.record(card: $0.anime, source: AnimeSource(kodikId: $0.episode.studio?.kodikId))
+        } ?? []
+    }
+
+    static func remoteEpisodes(studioId: Int, userId: Int) async throws -> [RemoteEpisode] {
+        struct Answer: Decodable { let episodes: [RemoteEpisode]? }
+        let data = try await fetch(base + "Episode", ["studioId": "\(studioId)", "userId": "\(userId)"])
+        return try JSONDecoder().decode(Answer.self, from: data).episodes ?? []
+    }
+
+    static func saveProgress(_ progress: AniNetAccount.Progress, userId: Int, token: String) async throws -> Int {
+        struct Body: Encodable {
+            let episodeId: Int
+            let userId: Int
+            let hasFinished: Bool
+            let stopped: Int
+            let length: Int
+        }
+        let body = Body(
+            episodeId: progress.episodeId, userId: userId, hasFinished: progress.finished,
+            stopped: progress.stopped, length: progress.length
+        )
+        return try await send(
+            "POST", "Episode",
+            body: try JSONEncoder().encode(body),
+            type: "application/json-patch+json",
+            token: token
+        ).status
+    }
+
+    static func markCompleted(_ animeId: Int, userId: Int, token: String) async throws -> Int {
+        try await send(
+            "PUT", "UserAnimeList",
+            query: ["userId": "\(userId)", "animeId": "\(animeId)", "rating": "0", "willWatch": "false"],
+            type: "application/json",
+            token: token
+        ).status
+    }
+
+    private static func send(
+        _ method: String, _ path: String, query: [String: String] = [:],
+        body: Data? = nil, type: String, token: String? = nil
+    ) async throws -> (data: Data, status: Int) {
+        guard var components = URLComponents(string: base + path) else { throw AnimeAPIError.badAddress }
+        if !query.isEmpty {
+            components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        }
+        guard let url = components.url else { throw AnimeAPIError.badAddress }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.httpBody = body
+        request.setValue(type, forHTTPHeaderField: "Content-Type")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let (data, response) = try await session.data(for: request)
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
     /// Плюс и амперсанд в пароле иначе исказились бы по дороге.
@@ -119,7 +206,7 @@ enum AnimeAPI {
 
     static func details(id: Int, userId: Int?) async throws -> AnimeDetails {
         // Без showAllVideos сервер отдаёт нули вместо номеров озвучек.
-        var query = ["id": "\(id)", "showAllVideos": "true", "isBlocked": "false"]
+        var query = ["id": "\(id)", "showAllVideos": "true", "isBlocked": "false", "newVersion": "true"]
         if let userId { query["userId"] = "\(userId)" }
         let data = try await fetch(base + "GetDescription", query)
         return try JSONDecoder().decode(AnimeDetails.self, from: data)
@@ -160,7 +247,7 @@ enum AnimeAPI {
             .sorted { ($0.ordinal ?? .greatestFiniteMagnitude) < ($1.ordinal ?? .greatestFiniteMagnitude) }
 
         return unique(items.enumerated().map { index, item in
-            let number = item.ordinal.map(numberString)
+            let number = item.ordinal.map(Episode.numberString)
             return Episode(
                 id: number ?? "#\(index + 1)",
                 title: item.title ?? "Серия \(number ?? String(index + 1))",
@@ -204,7 +291,7 @@ enum AnimeAPI {
     private static func romantica(_ items: [AnimeDetails.RomanticaEpisode]) -> [Episode] {
         let ordered = items.sorted { ($0.episodeNumber ?? 0) < ($1.episodeNumber ?? 0) }
         return unique(ordered.enumerated().map { index, item in
-            let number = item.episodeNumber.map(numberString) ?? String(index + 1)
+            let number = item.episodeNumber.map(Episode.numberString) ?? String(index + 1)
             return Episode(
                 id: number,
                 title: "Серия \(number)",
@@ -225,10 +312,6 @@ enum AnimeAPI {
     private static func unique(_ episodes: [Episode]) -> [Episode] {
         var seen = Set<String>()
         return episodes.filter { !$0.candidates.isEmpty && seen.insert($0.id).inserted }
-    }
-
-    private static func numberString(_ value: Double) -> String {
-        value == value.rounded() ? String(Int(value)) : String(value)
     }
 
     private static func fetch(_ address: String, _ query: [String: String]) async throws -> Data {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Тайтл: описание, выбор озвучки, серии. Тап по серии отправляет её
 /// в общий плеер, то есть сразу на очки.
@@ -62,6 +63,10 @@ struct AnimeDetailView: View {
             }
         }
         .task(id: attempt) { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            // Вернулись, например, из самого AniNet: там могли смотреть дальше.
+            Task { await resync() }
+        }
     }
 
     // MARK: - Описание
@@ -127,23 +132,11 @@ struct AnimeDetailView: View {
 
     /// Недосмотренная серия — с того же места, досмотренная — следующая.
     private var resumeTarget: (index: Int, position: Double)? {
-        let local = library.record(for: card.animeId)
-        if let remote = remoteIndex, remote.date > (local?.updated ?? .distantPast) {
-            return (remote.index, 0)
-        }
-        guard let record = local,
+        guard let record = library.record(for: card.animeId),
               let index = current.firstIndex(where: { $0.id == record.episodeID })
         else { return nil }
         if !record.isFinished { return (index, record.position) }
         return index + 1 < current.count ? (index + 1, 0) : nil
-    }
-
-    /// Серия из аккаунта. Минуту AniNet не хранит, только номер.
-    private var remoteIndex: (index: Int, date: Date)? {
-        guard let mark = details?.continueEpisode, let number = mark.number, let date = mark.date,
-              let index = current.firstIndex(where: { Double($0.id) == number })
-        else { return nil }
-        return (index, date)
     }
 
     @ViewBuilder
@@ -227,8 +220,11 @@ struct AnimeDetailView: View {
     // MARK: - Загрузка
 
     private func load() async {
-        // Возврат с «Пульта» снова запускает task — уже загруженное не трогаем.
-        guard source == nil else { return }
+        // Возврат с «Пульта» снова запускает task: серии уже есть, обновляем только место.
+        guard source == nil else {
+            await resync()
+            return
+        }
         failure = nil
 
         do {
@@ -260,6 +256,8 @@ struct AnimeDetailView: View {
             guard !Task.isCancelled else { return }
 
             details = loaded
+            found = await synced(found, with: loaded)
+            guard !Task.isCancelled else { return }
             episodes = found
             let remembered = library.record(for: card.animeId)?.source
             // Считаем от found, а не от @State: запись в него видна не сразу.
@@ -277,5 +275,70 @@ struct AnimeDetailView: View {
             guard !Task.isCancelled else { return }
             failure = "Не загрузилось\n\(error.localizedDescription)"
         }
+    }
+
+    /// Подтягивает из AniNet минуты, галочки и номера серий для отправки.
+    /// Не вышло — не беда: смотреть можно и без синхронизации.
+    private func synced(
+        _ local: [AnimeSource: [Episode]], with details: AnimeDetails
+    ) async -> [AnimeSource: [Episode]] {
+        guard let userId = account.profile?.userId else { return local }
+
+        let studios = details.kodikStudios ?? []
+        var wanted = studios.filter { $0.source != nil }
+        // В AniNet могли смотреть в озвучке, которой у нас нет: место берём и оттуда.
+        if let last = details.continueEpisode?.studioId,
+           !wanted.contains(where: { $0.id == last }),
+           let other = studios.first(where: { $0.id == last }) {
+            wanted.append(other)
+        }
+
+        var answers: [(source: AnimeSource?, episodes: [RemoteEpisode])] = []
+        await withTaskGroup(of: (AnimeSource?, [RemoteEpisode]).self) { group in
+            for studio in wanted {
+                group.addTask {
+                    let list = try? await AnimeAPI.remoteEpisodes(studioId: studio.id, userId: userId)
+                    return (studio.source, list ?? [])
+                }
+            }
+            for await answer in group { answers.append((answer.0, answer.1)) }
+        }
+
+        var result = local
+        var latest: WatchRecord?
+        var seen: [String] = []
+        for (source, remote) in answers {
+            if let source { attach(remote, to: &result[source]) }
+
+            for episode in remote where episode.isRegular || remote.count == 1 {
+                guard let record = episode.record(card: card, source: source) else { continue }
+                if record.isFinished { seen.append(record.episodeID) }
+                if (record.updated ?? .distantPast) > (latest?.updated ?? .distantPast) { latest = record }
+            }
+        }
+        library.markWatched(seen, animeId: card.animeId)
+        if let latest { account.merge([latest]) }
+        return result
+    }
+
+    private func resync() async {
+        guard let details, source != nil else { return }
+        let fresh = await synced(episodes, with: details)
+        if !Task.isCancelled { episodes = fresh }
+    }
+
+    private func attach(_ remote: [RemoteEpisode], to episodes: inout [Episode]?) {
+        guard var list = episodes, !list.isEmpty else { return }
+        if list.count == 1 && remote.count == 1 {
+            // Фильм: номера у источников могут не совпасть, но серия всё равно одна.
+            list[0].remoteID = remote[0].id
+        } else {
+            var ids: [String: Int] = [:]
+            for episode in remote where episode.isRegular {
+                if let key = episode.key { ids[key] = episode.id }
+            }
+            for index in list.indices { list[index].remoteID = ids[list[index].id] }
+        }
+        episodes = list
     }
 }

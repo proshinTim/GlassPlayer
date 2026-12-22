@@ -74,7 +74,7 @@ final class PlayerEngine: NSObject, ObservableObject {
                 self.duration = itemDuration
             }
             self.refreshNowPlaying()
-            if Date().timeIntervalSince(self.lastProgressSave) > 5 { self.saveProgress() }
+            if Date().timeIntervalSince(self.lastProgressSave) > 5 { self.saveProgress(urgent: false) }
         }
 
         statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
@@ -270,17 +270,42 @@ final class PlayerEngine: NSObject, ObservableObject {
         updateTrackCommands()
     }
 
-    private func saveProgress(finished: Bool = false) {
+    private func saveProgress(finished: Bool = false, urgent: Bool = true) {
         guard mode == .video, let queue = queue, pendingStart == nil, duration > 0 else { return }
         lastProgressSave = Date()
-        AnimeLibrary.shared.note(WatchRecord(
+        let record = WatchRecord(
             card: queue.card,
             source: queue.source,
             episodeID: queue.current.id,
             episodeTitle: queue.current.title,
             position: finished ? duration : position,
             duration: duration
-        ))
+        )
+        AnimeLibrary.shared.note(record)
+        report(record, of: queue, urgent: urgent)
+    }
+
+    /// То же место — в аккаунт AniNet, если в него вошли.
+    private func report(_ record: WatchRecord, of queue: EpisodeQueue, urgent: Bool) {
+        // Последняя серия всего тайтла, а не последняя из вышедших.
+        let titleDone = record.isFinished && !queue.hasNext
+            && (queue.card.episodes ?? 0) > 0
+            && Double(queue.current.id) == Double(queue.card.episodes ?? 0)
+        let progress = queue.current.remoteID.map {
+            AniNetAccount.Progress(
+                animeId: queue.card.animeId,
+                episodeId: $0,
+                label: "\(queue.card.title), \(queue.current.title)",
+                stopped: Int(record.position),
+                length: Int(record.duration),
+                finished: record.isFinished,
+                date: Date()
+            )
+        }
+        Task { @MainActor in
+            if let progress { AniNetAccount.shared.report(progress, urgent: urgent) }
+            if titleDone { AniNetAccount.shared.reportFinished(queue.card) }
+        }
     }
 
     private func observeStatus(of item: AVPlayerItem) {

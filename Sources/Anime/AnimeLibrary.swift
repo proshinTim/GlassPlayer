@@ -3,17 +3,20 @@ import Foundation
 /// Где остановились в конкретном тайтле.
 struct WatchRecord: Codable, Identifiable {
     let card: AnimeCard
-    let source: AnimeSource
+    /// nil — смотрели в AniNet в озвучке, которой здесь нет.
+    let source: AnimeSource?
     let episodeID: String
     let episodeTitle: String
     let position: Double
     let duration: Double
     /// Нужна, чтобы сравнить с отметкой в аккаунте AniNet: побеждает более поздняя.
     var updated: Date? = Date()
+    /// Отметка самого AniNet: он считает серию просмотренной ещё до титров.
+    var finished: Bool?
 
     var id: Int { card.animeId }
 
-    var isFinished: Bool { duration > 0 && position / duration > 0.92 }
+    var isFinished: Bool { finished ?? (duration > 0 && position / duration > 0.92) }
 }
 
 /// Избранное и история просмотра. Хранится только на телефоне.
@@ -76,6 +79,30 @@ final class AnimeLibrary: ObservableObject {
         if record.isFinished {
             watched[String(record.card.animeId), default: []].insert(record.episodeID)
         }
+        save()
+    }
+
+    /// Просмотр из AniNet. Возвращает true, если он новее нашего и принят.
+    func accept(_ record: WatchRecord) -> Bool {
+        let theirs = record.updated ?? .distantPast
+        if let ours = self.record(for: record.card.animeId),
+           (ours.updated ?? .distantPast).addingTimeInterval(2) >= theirs { return false }
+        history.removeAll { $0.id == record.id }
+        let place = history.firstIndex { ($0.updated ?? .distantPast) < theirs } ?? history.endIndex
+        history.insert(record, at: place)
+        if history.count > historyLimit { history.removeLast(history.count - historyLimit) }
+        if record.isFinished {
+            watched[String(record.card.animeId), default: []].insert(record.episodeID)
+        }
+        save()
+        return true
+    }
+
+    func markWatched(_ episodeIDs: [String], animeId: Int) {
+        let known = watched[String(animeId)] ?? []
+        let all = known.union(episodeIDs)
+        guard all.count != known.count else { return }
+        watched[String(animeId)] = all
         save()
     }
 

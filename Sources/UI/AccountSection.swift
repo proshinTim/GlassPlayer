@@ -20,13 +20,18 @@ struct AccountSection: View {
             }
             .card()
 
-            Text(failure ?? account.problem ?? "Подтягивает просмотренное, запланированное и серию, на которой ты остановился. В аккаунт пока ничего не записывает. Пароль не сохраняется.")
+            Text(failure ?? account.problem ?? status)
                 .font(.system(size: 11))
                 .foregroundStyle(failure == nil && account.problem == nil ? Theme.textTertiary : Theme.accent)
                 .lineSpacing(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 4)
         }
+    }
+
+    private var status: String {
+        if let sent = account.lastSent { return "Отправлено в AniNet: \(sent)" }
+        return "Просмотренное и место в серии синхронизируются в обе стороны. Пароль не сохраняется."
     }
 
     private func signedIn(_ profile: AniNetAccount.Profile) -> some View {
