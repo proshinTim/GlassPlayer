@@ -17,6 +17,7 @@ struct SettingsView: View {
                         stereoSection
                         geometrySection
                         colorSection
+                        lockSection
                         qualitySection
                         sitesSection
                         trackpadSection
@@ -160,6 +161,31 @@ struct SettingsView: View {
     }
 
     // MARK: - Качество
+
+    private var lockSection: some View {
+        VStack(spacing: 10) {
+            SectionLabel("Блокировка телефона")
+
+            VStack(spacing: 0) {
+                Toggle(isOn: $settings.playWhenLocked) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Играть при заблокированном телефоне")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                        Text("Аниме, файлы и ссылки. На сайты не действует")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                }
+                .tint(Theme.accent)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 14)
+            }
+            .card()
+
+            hint("Видео на очки выводит сама iOS, поэтому режимы 3D, размер и сдвиг картинки не действуют. Продолжится ли картинка после блокировки, зависит от версии iOS. Если пропадает — выключи и пользуйся кнопкой «Погасить экран».")
+        }
+    }
 
     private var qualitySection: some View {
         VStack(spacing: 10) {

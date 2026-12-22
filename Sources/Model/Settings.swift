@@ -61,6 +61,10 @@ final class Settings: ObservableObject {
     /// Снимать ограничения iOS на битрейт и разрешение потока.
     @Published var unlockQuality: Bool = true { didSet { save() } }
 
+    /// Отдать вывод на внешний экран самой iOS: только так видео может
+    /// пережить блокировку телефона. Масштаб и стереорежимы при этом не действуют.
+    @Published var playWhenLocked: Bool = false { didSet { save() } }
+
     /// Принудительная тёмная тема для сайтов, у которых своей нет.
     @Published var webDarkMode: Bool = false { didSet { save(); notify() } }
 
@@ -107,6 +111,7 @@ final class Settings: ObservableObject {
         var sharpness: Double
         var unlockQuality: Bool
         var webDarkMode: Bool?
+        var playWhenLocked: Bool?
         var pointerSpeed: Double
         var naturalScroll: Bool
     }
@@ -127,6 +132,7 @@ final class Settings: ObservableObject {
         sharpness = snapshot.sharpness
         unlockQuality = snapshot.unlockQuality
         webDarkMode = snapshot.webDarkMode ?? false
+        playWhenLocked = snapshot.playWhenLocked ?? false
         pointerSpeed = snapshot.pointerSpeed
         naturalScroll = snapshot.naturalScroll
         loading = false
@@ -145,6 +151,7 @@ final class Settings: ObservableObject {
             sharpness: sharpness,
             unlockQuality: unlockQuality,
             webDarkMode: webDarkMode,
+            playWhenLocked: playWhenLocked,
             pointerSpeed: pointerSpeed,
             naturalScroll: naturalScroll
         )

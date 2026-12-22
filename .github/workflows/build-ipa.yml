@@ -14,6 +14,45 @@ on:
         default: "27"
 
 jobs:
+  # Идёт параллельно со сборкой и её не задерживает.
+  simulator:
+    name: Проверка аниме в симуляторе
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Сгенерировать проект
+        run: brew install xcodegen && xcodegen generate
+
+      - name: Каталог, серия, погашенный экран
+        run: |
+          set -o pipefail
+          DEVICE=$(xcrun simctl list devices available | grep -m1 -E '^ +iPhone' | grep -oE '[0-9A-F-]{36}')
+          xcodebuild test \
+            -project GlassPlayer.xcodeproj \
+            -scheme GlassPlayer \
+            -destination "id=$DEVICE" \
+            -derivedDataPath build \
+            -resultBundlePath result.xcresult \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_IDENTITY=-
+
+      - name: Достать скриншоты
+        if: always()
+        run: xcrun xcresulttool export attachments --path result.xcresult --output-path shots || true
+
+      - name: Выложить скриншоты
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-shots
+          path: shots
+          if-no-files-found: warn
+          retention-days: 30
+
   build:
     name: Build GlassPlayer.ipa
     runs-on: macos-15

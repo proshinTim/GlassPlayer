@@ -182,7 +182,11 @@ struct RemoteView: View {
     // MARK: - Транспорт
 
     private var transport: some View {
-        HStack(spacing: 38) {
+        HStack(spacing: engine.queue == nil ? 38 : 24) {
+            if let queue = engine.queue {
+                episodeButton("backward.end.fill", step: -1, enabled: queue.hasPrevious)
+            }
+
             Button { engine.seek(by: -10) } label: {
                 Image(systemName: "gobackward.10")
                     .font(.system(size: 24, weight: .light))
@@ -206,8 +210,23 @@ struct RemoteView: View {
                     .font(.system(size: 24, weight: .light))
                     .foregroundStyle(Theme.textPrimary)
             }
+
+            if let queue = engine.queue {
+                episodeButton("forward.end.fill", step: 1, enabled: queue.hasNext)
+            }
         }
         .buttonStyle(.plain)
+    }
+
+    private func episodeButton(_ icon: String, step: Int, enabled: Bool) -> some View {
+        Button { engine.stepEpisode(by: step) } label: {
+            Image(systemName: icon)
+                .font(.system(size: 18))
+                .foregroundStyle(enabled ? Theme.textPrimary : Theme.textTertiary)
+                .frame(width: 32, height: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(!enabled)
     }
 
     // MARK: - Гашение

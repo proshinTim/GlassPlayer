@@ -3,32 +3,32 @@ import SwiftUI
 struct RootView: View {
 
     @EnvironmentObject private var engine: PlayerEngine
-    @State private var selection = 0
+    @ObservedObject private var router = AppRouter.shared
 
     var body: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
 
-            TabView(selection: $selection) {
+            TabView(selection: $router.tab) {
                 RemoteView()
                     .tabItem { Label("Пульт", systemImage: "play.circle") }
-                    .tag(0)
+                    .tag(AppTab.remote)
 
-                LibraryView()
-                    .tabItem { Label("Файлы", systemImage: "square.stack") }
-                    .tag(1)
+                AnimeView()
+                    .tabItem { Label("Аниме", systemImage: "sparkles.tv") }
+                    .tag(AppTab.anime)
 
-                StreamsView()
-                    .tabItem { Label("Ссылки", systemImage: "link") }
-                    .tag(2)
+                MediaView()
+                    .tabItem { Label("Медиа", systemImage: "square.stack") }
+                    .tag(AppTab.media)
 
                 WebAppsView()
                     .tabItem { Label("Сайты", systemImage: "square.grid.2x2") }
-                    .tag(3)
+                    .tag(AppTab.sites)
 
                 SettingsView()
                     .tabItem { Label("Настройки", systemImage: "slider.horizontal.3") }
-                    .tag(4)
+                    .tag(AppTab.settings)
             }
 
             if engine.dimmed {

@@ -26,11 +26,20 @@ final class PlayerEngine: NSObject, ObservableObject {
     @Published private(set) var dimmed = false
     @Published var title: String = "Ничего не выбрано"
     @Published var mode: StageMode = .idle
+    /// Серии аниме. У файлов, ссылок и сайтов очереди нет.
+    @Published private(set) var queue: EpisodeQueue?
 
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
     private var savedBrightness: CGFloat = 0.5
     private var currentURL: URL?
+    private var itemStatusObservation: NSKeyValueObservation?
+    /// Запасные ссылки текущей серии, качеством ниже.
+    private var fallbackURLs: [URL] = []
+    /// Куда перемотать, когда поток будет готов. Пока не nil, позицию в историю не пишем.
+    private var pendingStart: Double?
+    private var lastProgressSave = Date.distantPast
+    private var switchTask: UIBackgroundTaskIdentifier = .invalid
     private var lastColourSignature = ""
     private var cancellables = Set<AnyCancellable>()
 
@@ -38,7 +47,17 @@ final class PlayerEngine: NSObject, ObservableObject {
         super.init()
 
         player.automaticallyWaitsToMinimizeStalling = true
-        player.allowsExternalPlayback = false   // выводим сами, через внешнюю сцену
+        // Без этого iOS ставит видео на паузу, как только телефон заблокирован.
+        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+
+        // Обычно выводим сами, через внешнюю сцену. Но сцену iOS останавливает
+        // вместе с блокировкой, а системный вывод плеера — не обязательно.
+        Settings.shared.$playWhenLocked
+            .sink { [weak self] on in
+                self?.player.usesExternalPlaybackWhileExternalScreenIsActive = on
+                self?.player.allowsExternalPlayback = on
+            }
+            .store(in: &cancellables)
 
         configureAudioSession()
         configureRemoteCommands()
@@ -55,16 +74,30 @@ final class PlayerEngine: NSObject, ObservableObject {
                 self.duration = itemDuration
             }
             self.refreshNowPlaying()
+            if Date().timeIntervalSince(self.lastProgressSave) > 5 { self.saveProgress() }
         }
 
         statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isPlaying = (player.timeControlStatus == .playing)
-                UIApplication.shared.isIdleTimerDisabled = self.isPlaying || self.mode == .web
+                if self.isPlaying { self.releaseBackground() }
+                self.updateIdleTimer()
                 self.refreshNowPlaying()
+                if player.timeControlStatus == .paused { self.saveProgress() }
             }
         }
+
+        NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] note in
+                guard let self = self,
+                      let item = note.object as? AVPlayerItem,
+                      item === self.player.currentItem
+                else { return }
+                self.episodeFinished()
+            }
+            .store(in: &cancellables)
 
         // Ползунки цвета дёргают сигнал на каждое движение — ждём, пока рука
         // остановится, иначе плеер будет пересобираться десятки раз подряд.
@@ -115,6 +148,28 @@ final class PlayerEngine: NSObject, ObservableObject {
             self?.seek(by: -10)
             return .success
         }
+
+        // Двойное и тройное нажатие на наушниках: соседние серии.
+        _ = center.nextTrackCommand.addTarget { [weak self] _ -> MPRemoteCommandHandlerStatus in
+            (self?.stepEpisode(by: 1) ?? false) ? .success : .noSuchContent
+        }
+        _ = center.previousTrackCommand.addTarget { [weak self] _ -> MPRemoteCommandHandlerStatus in
+            (self?.stepEpisode(by: -1) ?? false) ? .success : .noSuchContent
+        }
+        updateTrackCommands()
+    }
+
+    private func updateTrackCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.nextTrackCommand.isEnabled = queue?.hasNext ?? false
+        center.previousTrackCommand.isEnabled = queue?.hasPrevious ?? false
+    }
+
+    /// Автоблокировка обрывает вывод на очки, поэтому её нельзя включать,
+    /// пока экран погашен — даже если видео встало на буферизацию.
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled =
+            player.timeControlStatus != .paused || mode == .web || dimmed
     }
 
     private func refreshNowPlaying() {
@@ -132,6 +187,11 @@ final class PlayerEngine: NSObject, ObservableObject {
     // MARK: - Загрузка
 
     func load(url: URL, title: String) {
+        clearQueue()
+        start(url: url, title: title)
+    }
+
+    private func start(url: URL, title: String) {
         self.title = title
         self.position = 0
         self.duration = 0
@@ -141,8 +201,127 @@ final class PlayerEngine: NSObject, ObservableObject {
 
         let item = AVPlayerItem(url: url)
         applyPictureSettings(to: item, url: url)
+        observeStatus(of: item)
         player.replaceCurrentItem(with: item)
         play()
+    }
+
+    // MARK: - Серии
+
+    func play(_ newQueue: EpisodeQueue) {
+        saveProgress()
+        queue = newQueue
+        startCurrentEpisode()
+    }
+
+    /// Возвращает false, если в эту сторону серий больше нет.
+    @discardableResult
+    func stepEpisode(by step: Int) -> Bool {
+        guard let index = queue?.index,
+              queue?.episodes.indices.contains(index + step) == true
+        else { return false }
+        saveProgress()
+        queue?.index = index + step
+        startCurrentEpisode()
+        return true
+    }
+
+    private func startCurrentEpisode() {
+        guard let queue = queue, let best = queue.current.candidates.first else { return }
+        updateTrackCommands()
+
+        let record = AnimeLibrary.shared.record(for: queue.card.animeId)
+        if let record = record, record.episodeID == queue.current.id, !record.isFinished {
+            pendingStart = record.position
+        } else {
+            pendingStart = 0
+        }
+        fallbackURLs = Array(queue.current.candidates.dropFirst())
+        holdBackground()
+        start(url: best, title: "\(queue.card.title) — \(queue.current.title)")
+    }
+
+    /// Между сериями звука нет, и заблокированный телефон успел бы усыпить
+    /// приложение раньше, чем загрузится следующая.
+    private func holdBackground() {
+        releaseBackground()
+        switchTask = UIApplication.shared.beginBackgroundTask { [weak self] in
+            self?.releaseBackground()
+        }
+    }
+
+    private func releaseBackground() {
+        guard switchTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(switchTask)
+        switchTask = .invalid
+    }
+
+    private func episodeFinished() {
+        guard queue != nil else { return }
+        saveProgress(finished: true)
+        stepEpisode(by: 1)
+    }
+
+    private func clearQueue() {
+        saveProgress()
+        queue = nil
+        pendingStart = nil
+        fallbackURLs = []
+        updateTrackCommands()
+    }
+
+    private func saveProgress(finished: Bool = false) {
+        guard mode == .video, let queue = queue, pendingStart == nil, duration > 0 else { return }
+        lastProgressSave = Date()
+        AnimeLibrary.shared.note(WatchRecord(
+            card: queue.card,
+            source: queue.source,
+            episodeID: queue.current.id,
+            episodeTitle: queue.current.title,
+            position: finished ? duration : position,
+            duration: duration
+        ))
+    }
+
+    private func observeStatus(of item: AVPlayerItem) {
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self = self, item === self.player.currentItem, self.queue != nil else { return }
+                switch item.status {
+                case .readyToPlay: self.applyPendingStart(to: item)
+                case .failed:      self.tryNextQuality(after: item.error)
+                default:           break
+                }
+            }
+        }
+    }
+
+    private func applyPendingStart(to item: AVPlayerItem) {
+        guard let start = pendingStart else { return }
+        guard start > 1 else {
+            pendingStart = nil
+            return
+        }
+        item.seek(to: CMTime(seconds: start, preferredTimescale: 600)) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self = self, item === self.player.currentItem else { return }
+                self.pendingStart = nil
+            }
+        }
+    }
+
+    /// HD-версия серии иногда числится в списке, но файла на сервере нет.
+    private func tryNextQuality(after error: Error?) {
+        guard !fallbackURLs.isEmpty else {
+            NSLog("GlassPlayer: серия не открылась — \(error?.localizedDescription ?? "без описания")")
+            releaseBackground()
+            player.pause()
+            title = "Серия не открылась — попробуй другую озвучку"
+            return
+        }
+        // Если поток оборвался посреди серии, продолжаем с того же места.
+        if pendingStart == nil { pendingStart = position }
+        start(url: fallbackURLs.removeFirst(), title: title)
     }
 
     // MARK: - Качество и цвет
@@ -226,6 +405,7 @@ final class PlayerEngine: NSObject, ObservableObject {
     }
 
     func openWeb(_ url: URL, title: String, desktop: Bool = false) {
+        clearQueue()
         player.pause()
         self.title = title
         mode = .web
@@ -303,11 +483,11 @@ final class PlayerEngine: NSObject, ObservableObject {
             guard !dimmed else { return }
             savedBrightness = UIScreen.main.brightness
             UIScreen.main.brightness = 0.0
-            UIApplication.shared.isIdleTimerDisabled = true
         } else {
             guard dimmed else { return }
             UIScreen.main.brightness = savedBrightness
         }
         dimmed = on
+        updateIdleTimer()
     }
 }
