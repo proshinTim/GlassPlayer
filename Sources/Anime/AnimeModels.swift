@@ -99,6 +99,7 @@ struct AnimeSource: Hashable, Identifiable, Codable {
     }
 
     var isEmbedded: Bool { studioID != nil }
+    var isAniLibria: Bool { title.contains("AniLibria") || title.contains("AniLiberty") }
 
     private init(id: String, title: String) {
         self.id = id
@@ -150,6 +151,8 @@ struct Episode: Identifiable, Hashable {
     let candidates: [URL]
     /// Номер серии в базе AniNet: без него место просмотра не отправить.
     var remoteID: Int?
+
+    var isFullHD: Bool { candidates.first?.path.contains("/1080/") ?? false }
 }
 
 /// Серия из базы AniNet вместе с местом, где остановился пользователь.

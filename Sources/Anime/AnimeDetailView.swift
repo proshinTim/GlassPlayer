@@ -212,10 +212,18 @@ struct AnimeDetailView: View {
     private func dubButtons(_ list: [AnimeSource]) -> some View {
         ForEach(list) { item in
             Button { choose(item) } label: {
-                let text = "\(item.title) · \(count(item)) эп."
+                let text = "\(item.title) · \(count(item)) эп.\(quality(item))"
                 if item == source { Label(text, systemImage: "checkmark") } else { Text(text) }
             }
         }
+    }
+
+    /// У старых тайтлов в 1080p бывает только часть серий.
+    private func quality(_ item: AnimeSource) -> String {
+        let list = episodes[item] ?? []
+        let full = list.filter(\.isFullHD).count
+        if full == 0 { return "" }
+        return full == list.count ? " · 1080p" : " · 1080p: \(full)"
     }
 
     private func choose(_ item: AnimeSource) {
@@ -314,7 +322,7 @@ struct AnimeDetailView: View {
                 for candidate in AnimeSource.native {
                     group.addTask {
                         do {
-                            return (candidate, .success(try await AnimeAPI.episodes(for: loaded, source: candidate)))
+                            return (candidate, .success(try await AnimeAPI.episodes(for: loaded, card: card, source: candidate)))
                         } catch {
                             return (candidate, .failure(error))
                         }
@@ -333,19 +341,23 @@ struct AnimeDetailView: View {
             found = await synced(found, with: loaded)
             guard !Task.isCancelled else { return }
             episodes = found
-            let remembered = library.record(for: card.animeId)?.source
+            let studios = Self.kodik(loaded)
+            let record = library.record(for: card.animeId)
+            // Своя AniLibria без рекламы и чётче, чем она же в Kodik.
+            let better = studios.contains { $0.source == record?.source && $0.source.isAniLibria }
+                && (found[.anilibria] ?? []).contains { $0.id == record?.episodeID }
+            let remembered = better ? .anilibria : record?.source
             // Считаем от found, а не от @State: запись в него видна не сразу.
             let available = AnimeSource.native.filter { !(found[$0] ?? []).isEmpty }
-            let studios = Self.kodik(loaded)
-            // Самая полная озвучка: у другой под тем же тайтлом бывает один фильм-пересказ.
-            // При равенстве побеждает первая по списку.
-            let most = available.map { found[$0]?.count ?? 0 }.max() ?? 0
-            let native = available.first { found[$0]?.count == most }
-            // Своя, без рекламы, лучше, если не отстала совсем уж сильно.
-            let widest = studios.compactMap(\.episodesCount).max() ?? 0
-            let popular = studios.first { ($0.episodesCount ?? 0) * 2 >= widest }?.source
-            let chosen = (available + studios.map(\.source)).first { $0 == remembered }
-                ?? (native != nil && most * 2 >= widest ? native : popular ?? native)
+            // Порядок: AniLibria, она же в Kodik, другая своя, популярная из Kodik.
+            // Сильно неполные пропускаем: под именем тайтла бывает один фильм-пересказ.
+            let all = available + studios.map(\.source)
+            let size: (AnimeSource) -> Int = { item in
+                found[item]?.count ?? studios.first { $0.source == item }?.episodesCount ?? 0
+            }
+            let widest = all.map(size).max() ?? 0
+            let full = all.filter { size($0) * 2 >= widest }
+            let chosen = all.first { $0 == remembered } ?? full.first(where: \.isAniLibria) ?? full.first
             source = chosen
             if let chosen { await loadDub(chosen) }
             if chosen == nil, let problem {

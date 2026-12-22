@@ -214,11 +214,20 @@ enum AnimeAPI {
         return try JSONDecoder().decode(AnimeDetails.self, from: data)
     }
 
-    static func episodes(for details: AnimeDetails, source: AnimeSource) async throws -> [Episode] {
+    static func episodes(for details: AnimeDetails, card: AnimeCard, source: AnimeSource) async throws -> [Episode] {
         switch source {
         case .anilibria:
-            guard let id = details.anilibriId, id > 0 else { return [] }
-            return try await anilibria(id: id)
+            var list: [Episode] = []
+            if let id = details.anilibriId, id > 0 { list = (try? await anilibria(id: id)) ?? [] }
+            // Из каталога AniLibria часть тайтлов убрана, а в базе AniNet их серии остались.
+            let stored = details.kodikStudios?.first { $0.source == .anilibria }
+            if let stored, (stored.episodesCount ?? 0) > list.count {
+                let more = direct(try await remoteEpisodes(studioId: stored.id, userId: nil))
+                if more.count > list.count { list = more }
+            }
+            // А бывает наоборот: у AniLibria тайтл есть, но AniNet о нём не знает.
+            if list.isEmpty { list = (try? await anilibriaCatalogue(card)) ?? [] }
+            return list
         case .animevost:
             guard let id = details.animeVostId, id > 0 else { return [] }
             return try await animevost(id: id)
@@ -259,6 +268,61 @@ enum AnimeAPI {
                 candidates: urls([item.fullhd, item.hd, item.sd])
             )
         })
+    }
+
+    /// Серии из базы AniNet с прямыми ссылками на видео.
+    private static func direct(_ remote: [RemoteEpisode]) -> [Episode] {
+        let ordered = remote.filter(\.isRegular).sorted { ($0.number ?? 0) < ($1.number ?? 0) }
+        return unique((ordered.isEmpty ? remote : ordered).enumerated().map { index, item in
+            let number = item.key ?? String(index + 1)
+            return Episode(
+                id: number,
+                title: "Серия \(number)",
+                subtitle: nil,
+                candidates: urls([item.fhd, item.hd, item.sd])
+            )
+        })
+    }
+
+    /// Каталог самой AniLibria. Название и год должны совпасть точно:
+    /// её поиск на неизвестное название отвечает просто похожими.
+    private static func anilibriaCatalogue(_ card: AnimeCard) async throws -> [Episode] {
+        struct Name: Decodable { let main: String?; let english: String? }
+        struct Hit: Decodable { let id: Int; let year: Int?; let name: Name }
+        struct Item: Decodable {
+            let ordinal: Double?
+            let name: String?
+            let hls_480: String?
+            let hls_720: String?
+            let hls_1080: String?
+        }
+        struct Release: Decodable { let episodes: [Item]? }
+
+        guard let year = card.year.flatMap(Int.init) else { return [] }
+        let catalogue = "https://anilibria.top/api/v1/"
+        let found = try await fetch(catalogue + "app/search/releases", ["query": card.name])
+        let match = try JSONDecoder().decode([Hit].self, from: found).first {
+            $0.year == year && (same($0.name.english, card.name) || same($0.name.main, card.russianName))
+        }
+        guard let match else { return [] }
+
+        let data = try await fetch(catalogue + "anime/releases/\(match.id)", [:])
+        let items = (try JSONDecoder().decode(Release.self, from: data).episodes ?? [])
+            .sorted { ($0.ordinal ?? .greatestFiniteMagnitude) < ($1.ordinal ?? .greatestFiniteMagnitude) }
+        return unique(items.enumerated().map { index, item in
+            let number = item.ordinal.map(Episode.numberString) ?? String(index + 1)
+            return Episode(
+                id: number,
+                title: "Серия \(number)",
+                subtitle: item.name,
+                candidates: urls([item.hls_1080, item.hls_720, item.hls_480])
+            )
+        })
+    }
+
+    private static func same(_ left: String?, _ right: String?) -> Bool {
+        func plain(_ text: String?) -> String { (text ?? "").lowercased().filter { $0.isLetter || $0.isNumber } }
+        return !plain(left).isEmpty && plain(left) == plain(right)
     }
 
     private static func animevost(id: Int) async throws -> [Episode] {
@@ -308,7 +372,8 @@ enum AnimeAPI {
     // MARK: - Мелочи
 
     private static func urls(_ links: [String?]) -> [URL] {
-        links.compactMap { $0 }.filter { !$0.isEmpty }.compactMap { URL(string: $0) }
+        links.compactMap { $0 }.filter { !$0.isEmpty }
+            .compactMap { URL(string: $0.hasPrefix("//") ? "https:" + $0 : $0) }
     }
 
     /// Серии без ссылок не показываем, а одинаковые номера не дублируем:
@@ -320,7 +385,9 @@ enum AnimeAPI {
 
     private static func fetch(_ address: String, _ query: [String: String]) async throws -> Data {
         guard var components = URLComponents(string: address) else { throw AnimeAPIError.badAddress }
-        components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        if !query.isEmpty {
+            components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        }
         guard let url = components.url else { throw AnimeAPIError.badAddress }
 
         let (data, response) = try await session.data(from: url)
