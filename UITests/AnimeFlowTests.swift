@@ -40,6 +40,35 @@ final class AnimeFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Погасить экран"].waitForExistence(timeout: 5), "экран не вернулся")
     }
 
+    /// AniLibria идёт с другого сервера и по HLS, а не файлом, как AnimeVost.
+    func testAniLibriaPlays() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+
+        app.tabBars.buttons["Аниме"].tap()
+        app.buttons["Популярное"].tap()
+        let card = app.scrollViews.buttons["Тетрадь смерти"]
+        XCTAssertTrue(card.waitForExistence(timeout: 40), "каталог не загрузился")
+        card.tap()
+
+        let picker = app.buttons["dub"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 40), "нет выбора озвучки")
+        picker.tap()
+        let dub = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'AniLibria'")).firstMatch
+        XCTAssertTrue(dub.waitForExistence(timeout: 10), "нет озвучки AniLibria")
+        dub.tap()
+
+        let episode = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Серия 1'")).firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 30), "серии не загрузились")
+        sleep(2)
+        episode.tap()
+
+        let moving = app.staticTexts.matching(NSPredicate(format: "label MATCHES '0:[1-5][0-9]'")).firstMatch
+        XCTAssertTrue(moving.waitForExistence(timeout: 120), "видео не пошло")
+        shoot("a1-anilibria")
+    }
+
     /// Озвучка из Kodik: список, серии и связь со встроенным плеером.
     /// Само видео не ждём: видеосерверы Kodik из-за границы могут не отвечать.
     func testKodikDubOpens() throws {
