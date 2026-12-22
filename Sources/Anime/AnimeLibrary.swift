@@ -3,7 +3,7 @@ import Foundation
 /// Где остановились в конкретном тайтле.
 struct WatchRecord: Codable, Identifiable {
     let card: AnimeCard
-    /// nil — смотрели в AniNet в озвучке, которой здесь нет.
+    /// nil — AniNet не сказал, в какой озвучке смотрели.
     let source: AnimeSource?
     let episodeID: String
     let episodeTitle: String

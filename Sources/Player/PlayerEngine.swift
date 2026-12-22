@@ -28,6 +28,10 @@ final class PlayerEngine: NSObject, ObservableObject {
     @Published var mode: StageMode = .idle
     /// Серии аниме. У файлов, ссылок и сайтов очереди нет.
     @Published private(set) var queue: EpisodeQueue?
+    /// Серия идёт во встроенном плеере Kodik, а не в нашем AVPlayer.
+    @Published private(set) var embedded = false
+    /// Что происходит, пока серия в Kodik ещё не пошла: загрузка, потом реклама.
+    @Published private(set) var embeddedNote: String?
 
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
@@ -39,6 +43,7 @@ final class PlayerEngine: NSObject, ObservableObject {
     /// Куда перемотать, когда поток будет готов. Пока не nil, позицию в историю не пишем.
     private var pendingStart: Double?
     private var lastProgressSave = Date.distantPast
+    private var lastEmbeddedSeek = Date.distantPast
     private var switchTask: UIBackgroundTaskIdentifier = .invalid
     private var lastColourSignature = ""
     private var cancellables = Set<AnyCancellable>()
@@ -66,7 +71,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
             queue: .main
         ) { [weak self] time in
-            guard let self = self else { return }
+            guard let self = self, !self.embedded else { return }
             let seconds = time.seconds
             self.position = seconds.isFinite ? seconds : 0
             if let itemDuration = self.player.currentItem?.duration.seconds,
@@ -79,7 +84,7 @@ final class PlayerEngine: NSObject, ObservableObject {
 
         statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self = self, !self.embedded else { return }
                 self.isPlaying = (player.timeControlStatus == .playing)
                 if self.isPlaying { self.releaseBackground() }
                 self.updateIdleTimer()
@@ -196,6 +201,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         self.position = 0
         self.duration = 0
         self.currentURL = url
+        leaveEmbedded()
         mode = .video
         StageHost.shared.show(.video)
 
@@ -236,9 +242,86 @@ final class PlayerEngine: NSObject, ObservableObject {
         } else {
             pendingStart = 0
         }
+        let title = "\(queue.card.title) — \(queue.current.title)"
+        if queue.source.isEmbedded {
+            startEmbedded(url: best, title: title)
+            return
+        }
         fallbackURLs = Array(queue.current.candidates.dropFirst())
         holdBackground()
-        start(url: best, title: "\(queue.card.title) — \(queue.current.title)")
+        start(url: best, title: title)
+    }
+
+    // MARK: - Серии во встроенном плеере Kodik
+
+    private func startEmbedded(url: URL, title: String) {
+        // Сначала флаг: пауза AVPlayer ниже не должна сойти за паузу серии.
+        embedded = true
+        embeddedNote = "Загружается плеер Kodik"
+        fallbackURLs = []
+        currentURL = nil
+        lastEmbeddedSeek = .distantPast
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        self.title = title
+        position = 0
+        duration = 0
+        isPlaying = false
+        mode = .web
+        StageHost.shared.show(.web)
+        StageHost.shared.loadKodik(url)
+        updateIdleTimer()
+        refreshNowPlaying()
+    }
+
+    private func leaveEmbedded() {
+        guard embedded else { return }
+        embedded = false
+        embeddedNote = nil
+        isPlaying = false
+        StageHost.shared.closeKodik()
+    }
+
+    func handleKodik(_ key: String, value: Double?) {
+        guard embedded else { return }
+        switch key {
+        case "player-rendered":
+            embeddedNote = "Плеер Kodik открыт. Перед серией бывает реклама"
+        case "kodik_player_duration_update":
+            if let value, value.isFinite, value > 0 { duration = value }
+        case "kodik_player_time_update":
+            if let value, value.isFinite { embeddedTime(value) }
+        case "kodik_player_play":
+            isPlaying = true
+            refreshNowPlaying()
+        case "kodik_player_pause":
+            isPlaying = false
+            refreshNowPlaying()
+            saveProgress()
+        case "kodik_player_video_ended":
+            guard duration > 0, position > duration * 0.8 else { return }
+            episodeFinished()
+        default:
+            break
+        }
+    }
+
+    private func embeddedTime(_ seconds: Double) {
+        embeddedNote = nil
+        if let start = pendingStart {
+            if start > 1, seconds < start - 10 {
+                // Плеер глотает перемотку, пока не прогрузился, — повторяем.
+                if Date().timeIntervalSince(lastEmbeddedSeek) > 3 {
+                    lastEmbeddedSeek = Date()
+                    StageHost.shared.kodikSeek(to: start)
+                }
+                return
+            }
+            pendingStart = nil
+        }
+        position = seconds
+        refreshNowPlaying()
+        if Date().timeIntervalSince(lastProgressSave) > 5 { saveProgress(urgent: false) }
     }
 
     /// Между сериями звука нет, и заблокированный телефон успел бы усыпить
@@ -271,7 +354,7 @@ final class PlayerEngine: NSObject, ObservableObject {
     }
 
     private func saveProgress(finished: Bool = false, urgent: Bool = true) {
-        guard mode == .video, let queue = queue, pendingStart == nil, duration > 0 else { return }
+        guard mode == .video || embedded, let queue = queue, pendingStart == nil, duration > 0 else { return }
         lastProgressSave = Date()
         let record = WatchRecord(
             card: queue.card,
@@ -431,6 +514,7 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     func openWeb(_ url: URL, title: String, desktop: Bool = false) {
         clearQueue()
+        leaveEmbedded()
         player.pause()
         self.title = title
         mode = .web
@@ -443,7 +527,9 @@ final class PlayerEngine: NSObject, ObservableObject {
     // MARK: - Транспорт
 
     func play() {
-        if mode == .web {
+        if embedded {
+            StageHost.shared.kodik("play")
+        } else if mode == .web {
             StageHost.shared.webPlay()
         } else {
             player.play()
@@ -451,7 +537,9 @@ final class PlayerEngine: NSObject, ObservableObject {
     }
 
     func pause() {
-        if mode == .web {
+        if embedded {
+            StageHost.shared.kodik("pause")
+        } else if mode == .web {
             StageHost.shared.webPause()
         } else {
             player.pause()
@@ -459,7 +547,9 @@ final class PlayerEngine: NSObject, ObservableObject {
     }
 
     func togglePlayPause() {
-        if mode == .web {
+        if embedded {
+            isPlaying ? pause() : play()
+        } else if mode == .web {
             StageHost.shared.webToggle()
         } else {
             isPlaying ? player.pause() : player.play()
@@ -467,6 +557,11 @@ final class PlayerEngine: NSObject, ObservableObject {
     }
 
     func seek(by delta: Double) {
+        if embedded {
+            guard duration > 0 else { return }
+            seek(to: min(max(0, position + delta), duration - 1))
+            return
+        }
         if mode == .web {
             StageHost.shared.webSeek(by: delta)
             return
@@ -477,6 +572,13 @@ final class PlayerEngine: NSObject, ObservableObject {
     }
 
     func seek(to seconds: Double) {
+        if embedded {
+            guard duration > 0 else { return }
+            pendingStart = nil
+            position = seconds
+            StageHost.shared.kodikSeek(to: seconds)
+            return
+        }
         guard player.currentItem != nil else { return }
         player.seek(
             to: CMTime(seconds: seconds, preferredTimescale: 600),

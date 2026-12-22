@@ -17,7 +17,18 @@ struct RemoteView: View {
                 VStack(spacing: 14) {
                     header
 
-                    if engine.mode == .web {
+                    if engine.embedded {
+                        if let note = engine.embeddedNote {
+                            Text(note)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.textSecondary)
+                        } else {
+                            scrubber
+                        }
+                        // Нажать кнопку в самом плеере: пропуск рекламы, качество.
+                        TrackpadSurface()
+                            .frame(maxHeight: .infinity)
+                    } else if engine.mode == .web {
                         if stage.popupOpen { popupBanner }
                         TrackpadSurface()
                             .frame(maxHeight: .infinity)

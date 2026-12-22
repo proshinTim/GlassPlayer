@@ -40,6 +40,41 @@ final class AnimeFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Погасить экран"].waitForExistence(timeout: 5), "экран не вернулся")
     }
 
+    /// Озвучка из Kodik: список, серии и связь со встроенным плеером.
+    /// Само видео не ждём: видеосерверы Kodik из-за границы могут не отвечать.
+    func testKodikDubOpens() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+
+        app.tabBars.buttons["Аниме"].tap()
+        app.buttons["Популярное"].tap()
+        let card = app.scrollViews.buttons["Тетрадь смерти"]
+        XCTAssertTrue(card.waitForExistence(timeout: 40), "каталог не загрузился")
+        card.tap()
+
+        let picker = app.buttons["dub"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 40), "нет выбора озвучки")
+        picker.tap()
+        let dub = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'FumoDub'")).firstMatch
+        XCTAssertTrue(dub.waitForExistence(timeout: 10), "нет озвучки из Kodik")
+        shoot("k1-dubs")
+        dub.tap()
+
+        let episode = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Серия 1'")).firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 30), "серии не загрузились")
+        sleep(3)
+        episode.tap()
+
+        // Либо плеер отозвался и готовится к рекламе, либо серия уже идёт.
+        let note = NSPredicate(format: "label BEGINSWITH 'Плеер Kodik открыт' OR label MATCHES '[0-9]+:[0-9][0-9]'")
+        let answered = app.staticTexts.matching(note).firstMatch.waitForExistence(timeout: 60)
+        shoot("k2-player")
+        XCTAssertTrue(answered, "встроенный плеер не отозвался")
+        sleep(45)
+        shoot("k3-later")
+    }
+
     /// Ищет заметно светлые точки там, где на «Пульте» находится кадр.
     private func pictureIsVisible() throws -> Bool {
         let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)

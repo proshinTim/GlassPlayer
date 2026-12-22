@@ -97,6 +97,9 @@ final class StageHost: NSObject, ObservableObject {
     /// Команды пульта всегда идут в то окно, которое сейчас на виду.
     private var activeWebView: WKWebView { popupView ?? webView }
 
+    /// Не nil, пока открыта серия в плеере Kodik. Метка отсекает сообщения чужих страниц.
+    private var kodikToken: String?
+
     private weak var fallbackParent: UIView?
     private var cancellables = Set<AnyCancellable>()
 
@@ -128,6 +131,8 @@ final class StageHost: NSObject, ObservableObject {
         container.clipsToBounds = true
 
         videoView.bind(PlayerEngine.shared.player)
+
+        webView.configuration.userContentController.add(self, name: KodikPage.handler)
 
         decorate(webView)
         webView.uiDelegate = self
@@ -234,9 +239,33 @@ final class StageHost: NSObject, ObservableObject {
 
     func loadWeb(_ url: URL, desktop: Bool = false) {
         closePopup()
+        kodikToken = nil
         homeURL = url
         webView.customUserAgent = desktop ? StageHost.desktopUserAgent : nil
         webView.load(URLRequest(url: url))
+    }
+
+    // MARK: - Плеер Kodik
+
+    func loadKodik(_ url: URL) {
+        closePopup()
+        let token = UUID().uuidString
+        kodikToken = token
+        homeURL = nil
+        webView.customUserAgent = nil
+        webView.loadHTMLString(KodikPage.html(for: url, token: token), baseURL: KodikPage.base)
+    }
+
+    /// Уходим к другому видео: иначе звук серии остался бы играть за кадром.
+    func closeKodik() {
+        guard kodikToken != nil else { return }
+        kodikToken = nil
+        webView.loadHTMLString("", baseURL: nil)
+    }
+
+    func kodik(_ method: String) { run("window.gpKodik && window.gpKodik({method:'\(method)'});") }
+    func kodikSeek(to seconds: Double) {
+        run("window.gpKodik && window.gpKodik({method:'seek',seconds:\(max(0, seconds))});")
     }
 
     func webGoBack() {
@@ -327,7 +356,7 @@ final class StageHost: NSObject, ObservableObject {
     /// Тёмная тема для сайтов, у которых её нет.
     func applyDarkMode(to view: WKWebView? = nil) {
         let target = view ?? activeWebView
-        guard target !== popupView else { return }
+        guard target !== popupView, kodikToken == nil else { return }
         let on = Settings.shared.webDarkMode
         target.evaluateJavaScript(
             "window.__gp && window.__gp.dark(\(on ? "true" : "false"));",
@@ -337,6 +366,20 @@ final class StageHost: NSObject, ObservableObject {
 
     func refreshDarkMode() {
         applyDarkMode(to: webView)
+    }
+}
+
+// MARK: - Сообщения плеера Kodik
+
+extension StageHost: WKScriptMessageHandler {
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame,
+              let body = message.body as? [String: Any],
+              let token = kodikToken, body["token"] as? String == token,
+              let key = body["key"] as? String
+        else { return }
+        PlayerEngine.shared.handleKodik(key, value: body["value"] as? Double)
     }
 }
 
@@ -353,6 +396,8 @@ extension StageHost: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
+        // Поверх серии чужие окна не открываем: на очках их нечем закрыть.
+        guard kodikToken == nil else { return nil }
         let popup = openPopup(with: configuration)
 
         // about:blank грузить нельзя. Формы входа сплошь и рядом открывают
@@ -388,6 +433,12 @@ extension StageHost: WKNavigationDelegate {
             return
         }
 
+        // Страницу с серией никто не должен увести на другой адрес.
+        if kodikToken != nil, navigationAction.targetFrame?.isMainFrame == true, url != KodikPage.base {
+            decisionHandler(.cancel)
+            return
+        }
+
         let scheme = (url.scheme ?? "").lowercased()
         let webSchemes: Set<String> = ["http", "https", "about", "data", "blob", "file"]
 
@@ -410,7 +461,7 @@ extension StageHost: WKNavigationDelegate {
 
     private func noteAddress(of view: WKWebView) {
         guard view === activeWebView else { return }
-        currentAddress = view.url?.absoluteString ?? ""
+        currentAddress = kodikToken == nil ? (view.url?.absoluteString ?? "") : ""
     }
 
     func webView(

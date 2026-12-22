@@ -120,13 +120,15 @@ enum AnimeAPI {
         let data = try await fetch(base + "LatestWatch", ["userId": "\(userId)", "skip": "0", "take": "30"])
         guard !data.isEmpty else { return [] }
         return try JSONDecoder().decode([Item]?.self, from: data)?.compactMap {
-            $0.episode.record(card: $0.anime, source: AnimeSource(kodikId: $0.episode.studio?.kodikId))
+            $0.episode.record(card: $0.anime, source: $0.episode.studio?.source)
         } ?? []
     }
 
-    static func remoteEpisodes(studioId: Int, userId: Int) async throws -> [RemoteEpisode] {
+    static func remoteEpisodes(studioId: Int, userId: Int?) async throws -> [RemoteEpisode] {
         struct Answer: Decodable { let episodes: [RemoteEpisode]? }
-        let data = try await fetch(base + "Episode", ["studioId": "\(studioId)", "userId": "\(userId)"])
+        var query = ["studioId": "\(studioId)"]
+        if let userId { query["userId"] = "\(userId)" }
+        let data = try await fetch(base + "Episode", query)
         return try JSONDecoder().decode(Answer.self, from: data).episodes ?? []
     }
 
@@ -222,6 +224,8 @@ enum AnimeAPI {
             return try await animevost(id: id)
         case .sovetromantica:
             return romantica(details.sovetRomanticaEpisodes ?? [])
+        default:
+            return []
         }
     }
 

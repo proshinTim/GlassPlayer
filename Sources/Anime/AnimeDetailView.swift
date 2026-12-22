@@ -15,11 +15,25 @@ struct AnimeDetailView: View {
     @State private var episodes: [AnimeSource: [Episode]] = [:]
     @State private var source: AnimeSource?
     @State private var failure: String?
+    @State private var dubFailure: String?
     @State private var attempt = 0
     @State private var expanded = false
 
+    /// Свои озвучки — первыми, они без рекламы. Дальше Kodik, популярные выше.
     private var sources: [AnimeSource] {
-        AnimeSource.allCases.filter { !(episodes[$0] ?? []).isEmpty }
+        AnimeSource.native.filter { !(episodes[$0] ?? []).isEmpty } + Self.kodik(details).map(\.source)
+    }
+
+    private static func kodik(_ details: AnimeDetails?) -> [AnimeDetails.Studio] {
+        (details?.kodikStudios ?? [])
+            .filter { $0.source.isEmbedded && ($0.episodesCount ?? 0) > 0 }
+            .sorted { ($0.popularity ?? 0) > ($1.popularity ?? 0) }
+    }
+
+    private func count(_ source: AnimeSource) -> Int {
+        episodes[source]?.count
+            ?? details?.kodikStudios?.first { $0.source == source }?.episodesCount
+            ?? 0
     }
 
     private var current: [Episode] { source.flatMap { episodes[$0] } ?? [] }
@@ -45,6 +59,11 @@ struct AnimeDetailView: View {
                 } else {
                     resumeButton
                     sourcePicker
+                    if let dubFailure {
+                        message(dubFailure)
+                    } else if current.isEmpty {
+                        ProgressView().tint(Theme.accent).padding(.top, 20)
+                    }
                     episodeList
                 }
             }
@@ -162,13 +181,68 @@ struct AnimeDetailView: View {
     @ViewBuilder
     private var sourcePicker: some View {
         if sources.count > 1 {
-            Picker("", selection: $source) {
-                ForEach(sources) { Text($0.title).tag(Optional($0)) }
+            Menu {
+                Section("Без рекламы") { dubButtons(sources.filter { !$0.isEmbedded }) }
+                Section("Плеер Kodik, с рекламой") { dubButtons(sources.filter(\.isEmbedded)) }
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "waveform").font(.system(size: 13, weight: .light))
+                    Text(sources.first { $0 == source }?.title ?? "Озвучка")
+                        .font(.system(size: 14, weight: .medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text("\(sources.count) озв.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textTertiary)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 13)
+                .card(cornerRadius: Theme.cornerSmall)
             }
-            .pickerStyle(.segmented)
+            .accessibilityIdentifier("dub")
         } else if let only = sources.first {
             SectionLabel(only.title)
         }
+    }
+
+    private func dubButtons(_ list: [AnimeSource]) -> some View {
+        ForEach(list) { item in
+            Button { choose(item) } label: {
+                let text = "\(item.title) · \(count(item)) эп."
+                if item == source { Label(text, systemImage: "checkmark") } else { Text(text) }
+            }
+        }
+    }
+
+    private func choose(_ item: AnimeSource) {
+        source = item
+        dubFailure = nil
+        Task { await loadDub(item) }
+    }
+
+    /// Серии Kodik берём, только когда озвучку выбрали: их бывает под полсотни.
+    private func loadDub(_ item: AnimeSource) async {
+        guard let studio = item.studioID, (episodes[item] ?? []).isEmpty else { return }
+        do {
+            let remote = try await AnimeAPI.remoteEpisodes(studioId: studio, userId: account.profile?.userId)
+            let list = Self.playable(remote)
+            episodes[item] = list
+            if list.isEmpty, source == item { dubFailure = "В этой озвучке серий нет. Выбери другую" }
+        } catch {
+            if source == item { dubFailure = "Серии не загрузились. Выбери озвучку ещё раз" }
+        }
+    }
+
+    private static func playable(_ remote: [RemoteEpisode]) -> [Episode] {
+        let regular = remote.filter(\.isRegular).sorted { ($0.number ?? 0) < ($1.number ?? 0) }
+        var seen = Set<String>()
+        return (regular + remote.filter { !$0.isRegular })
+            .compactMap { $0.embedded(only: remote.count == 1) }
+            .filter { seen.insert($0.id).inserted }
     }
 
     private var episodeList: some View {
@@ -237,7 +311,7 @@ struct AnimeDetailView: View {
             var problem: Error?
             var found: [AnimeSource: [Episode]] = [:]
             await withTaskGroup(of: (AnimeSource, Result<[Episode], Error>).self) { group in
-                for candidate in AnimeSource.allCases {
+                for candidate in AnimeSource.native {
                     group.addTask {
                         do {
                             return (candidate, .success(try await AnimeAPI.episodes(for: loaded, source: candidate)))
@@ -261,13 +335,19 @@ struct AnimeDetailView: View {
             episodes = found
             let remembered = library.record(for: card.animeId)?.source
             // Считаем от found, а не от @State: запись в него видна не сразу.
-            let available = AnimeSource.allCases.filter { !(found[$0] ?? []).isEmpty }
+            let available = AnimeSource.native.filter { !(found[$0] ?? []).isEmpty }
+            let studios = Self.kodik(loaded)
             // Самая полная озвучка: у другой под тем же тайтлом бывает один фильм-пересказ.
             // При равенстве побеждает первая по списку.
-            let most = available.map { found[$0]?.count ?? 0 }.max()
-            let chosen = available.first { $0 == remembered }
-                ?? available.first { found[$0]?.count == most }
+            let most = available.map { found[$0]?.count ?? 0 }.max() ?? 0
+            let native = available.first { found[$0]?.count == most }
+            // Своя, без рекламы, лучше, если не отстала совсем уж сильно.
+            let widest = studios.compactMap(\.episodesCount).max() ?? 0
+            let popular = studios.first { ($0.episodesCount ?? 0) * 2 >= widest }?.source
+            let chosen = (available + studios.map(\.source)).first { $0 == remembered }
+                ?? (native != nil && most * 2 >= widest ? native : popular ?? native)
             source = chosen
+            if let chosen { await loadDub(chosen) }
             if chosen == nil, let problem {
                 failure = "Серии не загрузились\n\(problem.localizedDescription)"
             }
@@ -285,16 +365,17 @@ struct AnimeDetailView: View {
         guard let userId = account.profile?.userId else { return local }
 
         let studios = details.kodikStudios ?? []
-        var wanted = studios.filter { $0.source != nil }
-        // В AniNet могли смотреть в озвучке, которой у нас нет: место берём и оттуда.
+        // Свои озвучки и те из Kodik, что уже открывали.
+        var wanted = studios.filter { !$0.source.isEmbedded || local[$0.source] != nil }
+        // И та, в которой смотрели последний раз: место могло остаться в ней.
         if let last = details.continueEpisode?.studioId,
            !wanted.contains(where: { $0.id == last }),
            let other = studios.first(where: { $0.id == last }) {
             wanted.append(other)
         }
 
-        var answers: [(source: AnimeSource?, episodes: [RemoteEpisode])] = []
-        await withTaskGroup(of: (AnimeSource?, [RemoteEpisode]).self) { group in
+        var answers: [(source: AnimeSource, episodes: [RemoteEpisode])] = []
+        await withTaskGroup(of: (AnimeSource, [RemoteEpisode]).self) { group in
             for studio in wanted {
                 group.addTask {
                     let list = try? await AnimeAPI.remoteEpisodes(studioId: studio.id, userId: userId)
@@ -308,7 +389,12 @@ struct AnimeDetailView: View {
         var latest: WatchRecord?
         var seen: [String] = []
         for (source, remote) in answers {
-            if let source { attach(remote, to: &result[source]) }
+            if source.isEmbedded {
+                let list = Self.playable(remote)
+                if !list.isEmpty { result[source] = list }
+            } else {
+                attach(remote, to: &result[source])
+            }
 
             for episode in remote where episode.isRegular || remote.count == 1 {
                 guard let record = episode.record(card: card, source: source) else { continue }

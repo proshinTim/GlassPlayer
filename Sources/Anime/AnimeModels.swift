@@ -54,12 +54,18 @@ struct AnimeDetails: Decodable {
         let studioId: Int?
     }
 
-    /// Озвучка в базе AniNet. «internal…» — те, что играем и мы, остальные живут в Kodik.
+    /// Озвучка в базе AniNet. «internal…» — те, что играем сами, остальные живут в Kodik.
     struct Studio: Decodable {
         let id: Int
         let kodikId: String?
+        let studioName: String?
+        let episodesCount: Int?
+        let isSubtitles: Bool?
+        let popularity: Double?
 
-        var source: AnimeSource? { AnimeSource(kodikId: kodikId) }
+        var source: AnimeSource {
+            AnimeSource(studioID: id, kodikId: kodikId, name: studioName, subtitles: isSubtitles ?? false)
+        }
     }
 
     let animeId: Int
@@ -73,28 +79,65 @@ struct AnimeDetails: Decodable {
     let sovetRomanticaEpisodes: [RomanticaEpisode]?
 }
 
-enum AnimeSource: String, Codable, CaseIterable, Identifiable {
-    case anilibria
-    case animevost
-    case sovetromantica
+/// Озвучка. Свои три играет наш плеер, остальные — встроенный плеер Kodik.
+/// В памяти телефона хранится строкой, как и раньше, когда озвучек было три.
+struct AnimeSource: Hashable, Identifiable, Codable {
 
-    var id: String { rawValue }
+    static let anilibria = AnimeSource(id: "anilibria", title: "AniLibria")
+    static let animevost = AnimeSource(id: "animevost", title: "AnimeVost")
+    static let sovetromantica = AnimeSource(id: "sovetromantica", title: "Субтитры")
+    static let native = [anilibria, animevost, sovetromantica]
 
-    init?(kodikId: String?) {
+    private static let kodikPrefix = "kodik:"
+
+    let id: String
+    let title: String
+
+    /// Номер студии в базе AniNet — только у озвучек из Kodik.
+    var studioID: Int? {
+        id.hasPrefix(Self.kodikPrefix) ? Int(id.dropFirst(Self.kodikPrefix.count)) : nil
+    }
+
+    var isEmbedded: Bool { studioID != nil }
+
+    private init(id: String, title: String) {
+        self.id = id
+        self.title = title
+    }
+
+    init(studioID: Int, kodikId: String?, name: String?, subtitles: Bool = false) {
         switch kodikId {
         case "internalAnilibria": self = .anilibria
         case "internalAnimeVost": self = .animevost
-        default:                  return nil
+        default:
+            self.init(
+                id: Self.kodikPrefix + String(studioID),
+                title: Self.kodikTitle(name ?? "Озвучка", subtitles: subtitles)
+            )
         }
     }
 
-    var title: String {
-        switch self {
-        case .anilibria:      return "AniLibria"
-        case .animevost:      return "AnimeVost"
-        case .sovetromantica: return "Субтитры"
+    /// У AniLibria в базе несколько имён, а AnimeVost есть и своя, и в Kodik.
+    private static func kodikTitle(_ name: String, subtitles: Bool) -> String {
+        switch name {
+        case "Anilibria", "AniLibria", "AniLibria.TV", "АниЛибрия (Kodik)": return "AniLibria (Kodik)"
+        case "AnimeVost": return "AnimeVost (Kodik)"
+        default: return subtitles ? "\(name) (субтитры)" : name
         }
     }
+
+    init(from decoder: Decoder) throws {
+        let id = try decoder.singleValueContainer().decode(String.self)
+        self = Self.native.first { $0.id == id } ?? AnimeSource(id: id, title: "")
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(id)
+    }
+
+    static func == (lhs: AnimeSource, rhs: AnimeSource) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
 struct Episode: Identifiable, Hashable {
@@ -125,13 +168,21 @@ struct RemoteEpisode: Decodable {
     }
 
     struct StudioReference: Decodable {
+        let id: Int
+        let name: String?
         let kodikId: String?
+
+        var source: AnimeSource { AnimeSource(studioID: id, kodikId: kodikId, name: name) }
     }
 
     let id: Int
     let number: Double?
     let isMovie: Bool?
     let isSpecial: Bool?
+    let name: String?
+    let sd: String?
+    let hd: String?
+    let fhd: String?
     let studio: StudioReference?
     let status: Status?
 
@@ -139,6 +190,21 @@ struct RemoteEpisode: Decodable {
     var isRegular: Bool { isMovie != true && isSpecial != true }
 
     var key: String? { number.map(Episode.numberString) }
+
+    /// Серия для встроенного плеера. Ссылки приходят без схемы: «//kodikplayer.com/…».
+    /// Единственное видео тайтла — фильм: номер у него общий для всех озвучек.
+    func embedded(only: Bool) -> Episode? {
+        let links = [fhd, hd, sd].compactMap { $0 }.filter { !$0.isEmpty }
+        let urls = links.compactMap { URL(string: $0.hasPrefix("//") ? "https:" + $0 : $0) }
+        guard let key, let url = urls.first, url.scheme == "https" else { return nil }
+        return Episode(
+            id: isRegular || only ? key : "extra-\(id)",
+            title: isRegular ? "Серия \(key)" : (name ?? "Спешл \(key)"),
+            subtitle: nil,
+            candidates: [url],
+            remoteID: id
+        )
+    }
 
     func record(card: AnimeCard, source: AnimeSource?) -> WatchRecord? {
         guard let key, let status, let date = status.date else { return nil }
