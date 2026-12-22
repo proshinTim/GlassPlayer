@@ -8,6 +8,8 @@ struct WatchRecord: Codable, Identifiable {
     let episodeTitle: String
     let position: Double
     let duration: Double
+    /// Нужна, чтобы сравнить с отметкой в аккаунте AniNet: побеждает более поздняя.
+    var updated: Date? = Date()
 
     var id: Int { card.animeId }
 

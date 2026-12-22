@@ -21,6 +21,7 @@ struct AnimeView: View {
     }
 
     @ObservedObject private var library = AnimeLibrary.shared
+    @ObservedObject private var account = AniNetAccount.shared
 
     @State private var request: Request
     @State private var typed = ""
@@ -159,8 +160,11 @@ struct AnimeView: View {
 
     @ViewBuilder
     private var mine: some View {
-        if library.history.isEmpty && library.favourites.isEmpty {
-            note("Здесь появится то, что ты смотришь\nи отмечаешь звёздочкой")
+        if library.history.isEmpty && library.favourites.isEmpty
+            && account.planned.isEmpty && account.completed.isEmpty {
+            note(account.refreshing
+                 ? "Загружаю списки AniNet…"
+                 : "Здесь появится то, что ты смотришь\nи отмечаешь звёздочкой.\nСписки AniNet — после входа в «Настройках»")
         }
         if !library.history.isEmpty {
             SectionLabel("Продолжить")
@@ -171,6 +175,14 @@ struct AnimeView: View {
         if !library.favourites.isEmpty {
             SectionLabel("Избранное")
             grid(library.favourites)
+        }
+        if !account.planned.isEmpty {
+            SectionLabel("В планах · AniNet")
+            grid(account.planned)
+        }
+        if !account.completed.isEmpty {
+            SectionLabel("Просмотрено · AniNet")
+            grid(account.completed)
         }
     }
 
@@ -235,7 +247,10 @@ struct AnimeView: View {
 
     private func load() async {
         let wanted = request
-        if wanted.search.isEmpty && wanted.section == .mine { return }
+        if wanted.search.isEmpty && wanted.section == .mine {
+            await account.refresh()
+            return
+        }
         if loadedFor == wanted { return }
 
         state = .loading

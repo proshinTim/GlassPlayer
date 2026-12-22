@@ -3,16 +3,18 @@ import Foundation
 enum AnimeAPIError: LocalizedError {
     case badStatus(Int)
     case badAddress
+    case signInRefused
 
     var errorDescription: String? {
         switch self {
         case .badStatus(let code): return "Сервер ответил ошибкой \(code)"
         case .badAddress:          return "Не удалось собрать адрес запроса"
+        case .signInRefused:       return "Почта или пароль не подошли"
         }
     }
 }
 
-/// Каталог и серии с сервера AniNet. Аккаунт не нужен: все запросы гостевые.
+/// Каталог, серии и списки с сервера AniNet. Для просмотра аккаунт не нужен.
 enum AnimeAPI {
 
     private static let base = "https://api.aninetapi.com/api/"
@@ -63,14 +65,63 @@ enum AnimeAPI {
         return cards.sorted { (order[$0.animeId] ?? .max) < (order[$1.animeId] ?? .max) }
     }
 
+    // MARK: - Аккаунт
+
+    static func signIn(email: String, password: String) async throws -> AniNetAccount.Profile {
+        struct Answer: Decodable {
+            let error: Bool?
+            let userId: Int?
+            let name: String?
+        }
+
+        guard let url = URL(string: base + "Login") else { throw AnimeAPIError.badAddress }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("email=\(formEncoded(email))&password=\(formEncoded(password))".utf8)
+
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode >= 500 {
+            throw AnimeAPIError.badStatus(http.statusCode)
+        }
+        guard let answer = try? JSONDecoder().decode(Answer.self, from: data),
+              answer.error != true, let id = answer.userId, id > 0
+        else { throw AnimeAPIError.signInRefused }
+        return AniNetAccount.Profile(userId: id, name: answer.name ?? "AniNet")
+    }
+
+    /// Плюс и амперсанд в пароле иначе исказились бы по дороге.
+    private static func formEncoded(_ text: String) -> String {
+        let safe = CharacterSet(charactersIn:
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return text.addingPercentEncoding(withAllowedCharacters: safe) ?? ""
+    }
+
+    /// Без count сервер молча обрезает список до 50 тайтлов.
+    static func userList(_ type: String, userId: Int) async throws -> [AnimeCard] {
+        let page = 200
+        var all: [AnimeCard] = []
+        var seen = Set<Int>()
+        while true {
+            let data = try await fetch(base + "SpecificList", [
+                "listType": type, "userId": "\(userId)", "count": "\(page)", "skip": "\(all.count)"
+            ])
+            // Пустой список приходит как 204 без тела.
+            guard !data.isEmpty else { return all }
+            let cards = try JSONDecoder().decode([AnimeCard].self, from: data)
+            let fresh = cards.filter { seen.insert($0.animeId).inserted }
+            all += fresh
+            if cards.count < page || fresh.isEmpty { return all }
+        }
+    }
+
     // MARK: - Тайтл
 
-    static func details(id: Int) async throws -> AnimeDetails {
+    static func details(id: Int, userId: Int?) async throws -> AnimeDetails {
         // Без showAllVideos сервер отдаёт нули вместо номеров озвучек.
-        let data = try await fetch(
-            base + "GetDescription",
-            ["id": "\(id)", "showAllVideos": "true", "isBlocked": "false"]
-        )
+        var query = ["id": "\(id)", "showAllVideos": "true", "isBlocked": "false"]
+        if let userId { query["userId"] = "\(userId)" }
+        let data = try await fetch(base + "GetDescription", query)
         return try JSONDecoder().decode(AnimeDetails.self, from: data)
     }
 

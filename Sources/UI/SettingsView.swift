@@ -14,6 +14,7 @@ struct SettingsView: View {
 
                 ScrollView {
                     VStack(spacing: 26) {
+                        AccountSection()
                         stereoSection
                         geometrySection
                         colorSection

@@ -49,7 +49,19 @@ struct AnimeDetails: Decodable {
         let episodeNumber: Double?
     }
 
+    /// Приходит, только если в запросе есть номер пользователя.
+    struct ContinueEpisode: Decodable {
+        let number: Double?
+        let lastTimeVisited: String?
+
+        /// У сервера шесть знаков долей секунды, ISO8601DateFormatter столько не обещает.
+        var date: Date? {
+            lastTimeVisited.flatMap { ISO8601DateFormatter().date(from: String($0.prefix(19)) + "Z") }
+        }
+    }
+
     let animeId: Int
+    let continueEpisode: ContinueEpisode?
     let description: String?
     let genres: [Genre]?
     let score: Double?

@@ -8,6 +8,7 @@ struct AnimeDetailView: View {
 
     @EnvironmentObject private var engine: PlayerEngine
     @ObservedObject private var library = AnimeLibrary.shared
+    @ObservedObject private var account = AniNetAccount.shared
 
     @State private var details: AnimeDetails?
     @State private var episodes: [AnimeSource: [Episode]] = [:]
@@ -126,11 +127,23 @@ struct AnimeDetailView: View {
 
     /// Недосмотренная серия — с того же места, досмотренная — следующая.
     private var resumeTarget: (index: Int, position: Double)? {
-        guard let record = library.record(for: card.animeId),
+        let local = library.record(for: card.animeId)
+        if let remote = remoteIndex, remote.date > (local?.updated ?? .distantPast) {
+            return (remote.index, 0)
+        }
+        guard let record = local,
               let index = current.firstIndex(where: { $0.id == record.episodeID })
         else { return nil }
         if !record.isFinished { return (index, record.position) }
         return index + 1 < current.count ? (index + 1, 0) : nil
+    }
+
+    /// Серия из аккаунта. Минуту AniNet не хранит, только номер.
+    private var remoteIndex: (index: Int, date: Date)? {
+        guard let mark = details?.continueEpisode, let number = mark.number, let date = mark.date,
+              let index = current.firstIndex(where: { Double($0.id) == number })
+        else { return nil }
+        return (index, date)
     }
 
     @ViewBuilder
@@ -178,7 +191,7 @@ struct AnimeDetailView: View {
         let playing = engine.queue?.card == card
             && engine.queue?.source == source
             && engine.queue?.current.id == episode.id
-        let seen = library.isWatched(episode.id, animeId: card.animeId)
+        let seen = library.isWatched(episode.id, animeId: card.animeId) || account.isCompleted(card)
 
         return HStack(spacing: 13) {
             Image(systemName: playing ? "waveform" : (seen ? "checkmark" : "play"))
@@ -219,7 +232,10 @@ struct AnimeDetailView: View {
         failure = nil
 
         do {
-            let loaded = try await AnimeAPI.details(id: card.animeId)
+            let loaded = try await AnimeAPI.details(
+                id: card.animeId,
+                userId: account.profile?.userId
+            )
 
             // Озвучки грузим разом; упавшая не должна мешать остальным.
             var problem: Error?
