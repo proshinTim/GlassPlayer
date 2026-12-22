@@ -37,6 +37,9 @@ struct RootView: View {
             }
         }
         .preferredColorScheme(.dark)
+        // Часы и полоска «Домой» на погашенном экране тоже светятся.
+        .statusBarHidden(engine.dimmed)
+        .persistentSystemOverlays(engine.dimmed ? .hidden : .automatic)
         .animation(.easeInOut(duration: 0.25), value: engine.dimmed)
     }
 }

@@ -248,7 +248,11 @@ struct AnimeDetailView: View {
             let remembered = library.record(for: card.animeId)?.source
             // Считаем от found, а не от @State: запись в него видна не сразу.
             let available = AnimeSource.allCases.filter { !(found[$0] ?? []).isEmpty }
-            let chosen = available.first { $0 == remembered } ?? available.first
+            // Самая полная озвучка: у другой под тем же тайтлом бывает один фильм-пересказ.
+            // При равенстве побеждает первая по списку.
+            let most = available.map { found[$0]?.count ?? 0 }.max()
+            let chosen = available.first { $0 == remembered }
+                ?? available.first { found[$0]?.count == most }
             source = chosen
             if chosen == nil, let problem {
                 failure = "Серии не загрузились\n\(problem.localizedDescription)"

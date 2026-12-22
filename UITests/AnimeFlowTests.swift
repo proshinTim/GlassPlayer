@@ -21,15 +21,39 @@ final class AnimeFlowTests: XCTestCase {
         episode.tap()
 
         // Позиция вида «0:07» появляется и растёт, только если видео действительно идёт.
-        let moving = app.staticTexts.matching(NSPredicate(format: "label MATCHES '0:(0[5-9]|[1-5][0-9])'")).firstMatch
-        XCTAssertTrue(moving.waitForExistence(timeout: 60), "видео не пошло")
+        let moving = app.staticTexts.matching(NSPredicate(format: "label MATCHES '0:[3-5][0-9]'")).firstMatch
+        XCTAssertTrue(moving.waitForExistence(timeout: 120), "видео не пошло")
         shoot("3-playing")
+        // Одного растущего времени мало: оно идёт и при чёрной картинке.
+        var bright = false
+        for _ in 0..<15 where !bright {
+            bright = try pictureIsVisible()
+            if !bright { sleep(2) }
+        }
+        shoot("3b-picture")
+        XCTAssertTrue(bright, "время идёт, но картинки нет")
 
         app.buttons["Погасить экран"].tap()
         sleep(2)
         shoot("4-dimmed")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
         XCTAssertTrue(app.buttons["Погасить экран"].waitForExistence(timeout: 5), "экран не вернулся")
+    }
+
+    /// Ищет заметно светлые точки там, где на «Пульте» находится кадр.
+    private func pictureIsVisible() throws -> Bool {
+        let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        let area = CGRect(x: width * 0.15, y: height * 0.17, width: width * 0.7, height: height * 0.15)
+        let frame = try XCTUnwrap(image.cropping(to: area))
+        var pixels = [UInt8](repeating: 0, count: 32 * 32)
+        let context = try XCTUnwrap(CGContext(
+            data: &pixels, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 32,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        context.draw(frame, in: CGRect(x: 0, y: 0, width: 32, height: 32))
+        context.flush()
+        return pixels.filter { $0 > 40 }.count > 50
     }
 
     private func shoot(_ name: String) {
